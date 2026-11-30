@@ -7,6 +7,7 @@ import { getSession } from '@/lib/auth';
 import { differenceInCalendarDays, formatDate } from '@/lib/format';
 import { Colors, Radius, Spacing, Typography } from '@/lib/theme';
 import type { DailyNote, RentalRecord, RentalStatus } from '@/lib/types';
+import { useApprovalCounts } from '@/lib/approval-counts';
 import { InvestigationReturnActions } from '@/components/InvestigationReturnActions';
 import { TransportationReturnActions } from '@/components/TransportationReturnActions';
 
@@ -35,6 +36,7 @@ const statusConfig: Record<RentalStatus, { label: string; backgroundColor: strin
 };
 
 export default function ApprovalScreen() {
+  const { counts, error: countsError, refresh: refreshCounts } = useApprovalCounts();
   const [activeTab, setActiveTab] = useState<'transportation' | 'investigation'>('transportation');
   const [rentals, setRentals] = useState<ApprovalRental[]>([]);
   const [investigations, setInvestigations] = useState<ApprovalInvestigation[]>([]);
@@ -63,12 +65,13 @@ export default function ApprovalScreen() {
         : investigationData);
       setCars(carData);
       setSelectedCars((current) => Object.fromEntries(rentalData.map((rental) => [rental.id, current[rental.id] ?? rental.car_id])));
+      await refreshCounts();
     } catch (error) {
       Alert.alert('Gagal memuat approval', error instanceof Error ? error.message : 'Terjadi kesalahan.');
     } finally {
       setRefreshing(false);
     }
-  }, []);
+  }, [refreshCounts]);
 
   useFocusEffect(useCallback(() => { fetchApprovals(); }, [fetchApprovals]));
 
@@ -141,6 +144,8 @@ export default function ApprovalScreen() {
     ? rentals.map((item) => ({ kind: 'transportation' as const, item }))
     : investigations.map((item) => ({ kind: 'investigation' as const, item }));
   approvalItems.sort((first, second) => second.item.start_date.localeCompare(first.item.start_date));
+  const transportationCount = counts?.transportation ?? 0;
+  const investigationCount = counts?.investigation ?? 0;
 
   return (
     <View style={styles.container}>
@@ -156,18 +161,29 @@ export default function ApprovalScreen() {
           </TouchableOpacity>
         </View>
       ) : null}
+      {countsError ? (
+        <View style={styles.notificationError}>
+          <Text style={styles.notificationErrorText}>Gagal memuat jumlah notifikasi: {countsError}</Text>
+        </View>
+      ) : null}
       <View style={styles.tabs}>
         <TouchableOpacity
           style={[styles.tab, activeTab === 'transportation' && styles.activeTab]}
           onPress={() => setActiveTab('transportation')}
         >
-          <Text style={[styles.tabText, activeTab === 'transportation' && styles.activeTabText]}>Transportation</Text>
+          <View style={styles.tabContent}>
+            <Text style={[styles.tabText, activeTab === 'transportation' && styles.activeTabText]}>Transportation</Text>
+            {transportationCount > 0 ? <View style={styles.tabBadge}><Text style={styles.tabBadgeText}>{transportationCount > 99 ? '99+' : transportationCount}</Text></View> : null}
+          </View>
         </TouchableOpacity>
         <TouchableOpacity
           style={[styles.tab, activeTab === 'investigation' && styles.activeTab]}
           onPress={() => setActiveTab('investigation')}
         >
-          <Text style={[styles.tabText, activeTab === 'investigation' && styles.activeTabText]}>Investigation</Text>
+          <View style={styles.tabContent}>
+            <Text style={[styles.tabText, activeTab === 'investigation' && styles.activeTabText]}>Investigation</Text>
+            {investigationCount > 0 ? <View style={styles.tabBadge}><Text style={styles.tabBadgeText}>{investigationCount > 99 ? '99+' : investigationCount}</Text></View> : null}
+          </View>
         </TouchableOpacity>
       </View>
       <FlatList
@@ -328,8 +344,11 @@ const styles = StyleSheet.create({
   tabs: { flexDirection: 'row', marginHorizontal: Spacing.lg, marginTop: Spacing.md, padding: 4, borderRadius: Radius.lg, backgroundColor: Colors.surfaceAlt },
   tab: { flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: Radius.md },
   activeTab: { backgroundColor: Colors.white },
+  tabContent: { width: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
   tabText: { fontSize: Typography.sm, fontFamily: Typography.fontMedium, color: Colors.textSecondary },
   activeTabText: { color: Colors.primary, fontFamily: Typography.fontSemiBold },
+  tabBadge: { position: 'absolute', right: Spacing.xs, minWidth: 20, height: 20, paddingHorizontal: 5, borderRadius: Radius.pill, backgroundColor: Colors.error, alignItems: 'center', justifyContent: 'center' },
+  tabBadgeText: { color: Colors.white, fontSize: 10, fontFamily: Typography.fontBold },
   list: { padding: Spacing.lg, paddingBottom: 100 },
   emptyList: { alignItems: 'center', paddingVertical: Spacing.sm, paddingHorizontal: Spacing.md, gap: Spacing.xs },
   emptyTitle: { fontSize: Typography.sm, fontFamily: Typography.fontMedium, color: Colors.textPrimary, textAlign: 'center' },

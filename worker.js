@@ -792,6 +792,57 @@ async function confirmRentalReturn(request, env, user) {
   return { status: 200, data: result };
 }
 
+async function getApprovalCounts(env, user) {
+  if (![1, 2].includes(user.role)) return { status: 403, error: 'Hanya Role 1 atau 2 yang dapat melihat jumlah approval.' };
+
+  const baseUrl = env.SUPABASE_URL.replace(/\/$/, '');
+  const queries = [
+    { table: 'rental_records', params: { select: 'id,status,return_confirmed_at', status: 'in.(pending,approved,active,overdue)' } },
+    { table: 'rental_return_itineraries', params: { select: 'rental_id,submitted_at', submitted_at: 'not.is.null' } },
+    { table: 'daily_notes', params: { select: 'id,status,return_confirmed_at', status: 'in.(pending_approval,active)' } },
+    { table: 'daily_note_return_itineraries', params: { select: 'note_id,submitted_at', submitted_at: 'not.is.null' } },
+  ];
+  const responses = await Promise.all(queries.map(({ table, params }) => {
+    const url = new URL(`${baseUrl}/rest/v1/${table}`);
+    for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+    return fetch(url, { headers: serviceHeaders(env) });
+  }));
+  const rows = await Promise.all(responses.map((response) => response.json().catch(() => null)));
+  if (responses.some((response) => !response.ok) || rows.some((result) => !Array.isArray(result))) {
+    return { status: 503, error: 'Gagal memuat jumlah approval.' };
+  }
+
+  const [rentals, rentalItineraries, notes, noteItineraries] = rows;
+  const waitingRentalIds = new Set(
+    rentals
+      .filter((rental) => ['approved', 'active', 'overdue'].includes(rental.status) && !rental.return_confirmed_at)
+      .map((rental) => rental.id),
+  );
+  const waitingNoteIds = new Set(
+    notes
+      .filter((note) => note.status === 'active' && !note.return_confirmed_at)
+      .map((note) => note.id),
+  );
+  const submittedRentalReturns = new Set(
+    rentalItineraries
+      .filter((itinerary) => itinerary.submitted_at && waitingRentalIds.has(itinerary.rental_id))
+      .map((itinerary) => itinerary.rental_id),
+  );
+  const submittedNoteReturns = new Set(
+    noteItineraries
+      .filter((itinerary) => itinerary.submitted_at && waitingNoteIds.has(itinerary.note_id))
+      .map((itinerary) => itinerary.note_id),
+  );
+
+  return {
+    status: 200,
+    data: {
+      transportation: rentals.filter((rental) => rental.status === 'pending').length + submittedRentalReturns.size,
+      investigation: notes.filter((note) => note.status === 'pending_approval').length + submittedNoteReturns.size,
+    },
+  };
+}
+
 async function getRentalForReturnItinerary(env, rentalId) {
   const rentalUrl = new URL(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/rental_records`);
   rentalUrl.searchParams.set('id', `eq.${rentalId}`);
@@ -1658,6 +1709,7 @@ export default {
       '/api/data/insert',
       '/api/data/update',
       '/api/data/delete',
+      '/api/approvals/counts',
       '/api/rentals/create-cycle',
       '/api/rentals/confirm-return',
       '/api/rentals/return-itinerary',
@@ -1732,6 +1784,16 @@ export default {
 
     if (url.pathname === '/api/rental-created') {
       return Response.json({ error: 'Transportation notifications are sent only after approval.' }, { status: 410, headers });
+    }
+
+    if (url.pathname === '/api/approvals/counts') {
+      try {
+        const result = await getApprovalCounts(env, user);
+        return Response.json(result.status >= 400 ? { error: result.error } : { data: result.data }, { status: result.status, headers });
+      } catch (error) {
+        console.error('Approval counts could not be loaded:', error);
+        return Response.json({ error: 'Approval counts are temporarily unavailable.' }, { status: 503, headers });
+      }
     }
 
     if (url.pathname === '/api/rentals/create-cycle') {

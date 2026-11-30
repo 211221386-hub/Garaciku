@@ -9,7 +9,7 @@ type Props = {
   onChange: (value: string) => void;
 };
 
-const percentages = Array.from({ length: 101 }, (_, value) => value);
+const percentages = Array.from({ length: 11 }, (_, index) => index * 10);
 
 export function PercentageField({ label, value, onChange }: Props) {
   const [open, setOpen] = useState(false);

@@ -31,6 +31,11 @@ export type UnitAvailability = {
   end_date: string | null;
 };
 
+export type ApprovalCounts = {
+  transportation: number;
+  investigation: number;
+};
+
 async function unwrap<T>(request: PromiseLike<{ data: T | null; error: { message: string } | null }>): Promise<T> {
   const { data, error } = await request;
   if (error) throw new Error(error.message);
@@ -97,6 +102,25 @@ async function createWorkerRentalCycle(payload: CreateRentalCycleInput): Promise
 }
 
 class ApiClient {
+  approvals = {
+    getCounts: async (): Promise<ApprovalCounts> => {
+      const session = getSession();
+      if (!session?.token) throw new Error('Sesi login tidak valid. Silakan login ulang.');
+      const response = await fetch(workerApiUrl('/api/approvals/counts'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.token}` },
+        body: JSON.stringify({}),
+      });
+      const result = await response.json().catch(() => null) as { data?: ApprovalCounts; error?: string } | null;
+      if (!response.ok) throw new Error(result?.error ?? `Worker mengembalikan status ${response.status}.`);
+      if (!result?.data || !Number.isSafeInteger(result.data.transportation) || result.data.transportation < 0
+        || !Number.isSafeInteger(result.data.investigation) || result.data.investigation < 0) {
+        throw new Error('Worker mengembalikan jumlah approval yang tidak valid.');
+      }
+      return result.data;
+    },
+  };
+
   users = {
     getAll: () => unwrap<AppUser[]>(supabase.from('users').select('id, username, full_name, email, phone, role, is_active, created_at').order('created_at', { ascending: false })),
     login: async (username: string, password: string): Promise<LoginResult | null> => {

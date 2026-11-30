@@ -216,6 +216,53 @@ test('first-login accounts are blocked from app APIs until setup is complete', a
   }
 });
 
+test('approval counts include pending requests and submitted returns awaiting confirmation', async () => {
+  const mock = mockFetch(1, {
+    rental_records: [
+      { id: 'rental-pending', status: 'pending', return_confirmed_at: null },
+      { id: 'rental-submitted', status: 'active', return_confirmed_at: null },
+      { id: 'rental-draft', status: 'active', return_confirmed_at: null },
+      { id: 'rental-completed', status: 'completed', return_confirmed_at: '2026-11-29T08:00:00Z' },
+    ],
+    rental_return_itineraries: [
+      { rental_id: 'rental-submitted', submitted_at: '2026-11-29T07:00:00Z' },
+      { rental_id: 'rental-draft', submitted_at: null },
+      { rental_id: 'rental-completed', submitted_at: '2026-11-28T07:00:00Z' },
+    ],
+    daily_notes: [
+      { id: 'note-pending', status: 'pending_approval', return_confirmed_at: null },
+      { id: 'note-submitted', status: 'active', return_confirmed_at: null },
+      { id: 'note-draft', status: 'active', return_confirmed_at: null },
+    ],
+    daily_note_return_itineraries: [
+      { note_id: 'note-submitted', submitted_at: '2026-11-29T07:00:00Z' },
+      { note_id: 'note-draft', submitted_at: null },
+    ],
+  });
+  try {
+    const token = await login(envFor(1), mock.calls);
+    const response = await worker.fetch(makeRequest('/api/approvals/counts', {}, token), envFor(1));
+    const result = await response.json();
+    assert.equal(response.status, 200);
+    assert.deepEqual(result.data, { transportation: 2, investigation: 2 });
+  } finally {
+    mock.restore();
+  }
+});
+
+test('non-admin users cannot access approval counts', async () => {
+  const mock = mockFetch(3);
+  try {
+    const token = await login(envFor(3), mock.calls);
+    const before = mock.calls.length;
+    const response = await worker.fetch(makeRequest('/api/approvals/counts', {}, token), envFor(3));
+    assert.equal(response.status, 403);
+    assert.equal(mock.calls.slice(before).some((call) => call.url.pathname !== '/rest/v1/users'), false);
+  } finally {
+    mock.restore();
+  }
+});
+
 test('first-login completion uses the authenticated user and updates password profile through RPC', async () => {
   const updatedUser = { ...profile, full_name: 'Updated Name', email: 'updated@example.com', phone: '08111111111', must_reset_password: false };
   const mock = mockFetch(3, [updatedUser], { must_reset_password: true });
