@@ -36,10 +36,24 @@ export type ApprovalCounts = {
   investigation: number;
 };
 
+export type RentalCycleCreateResult = {
+  records: RentalRecord[];
+  notificationError?: string;
+};
+
 async function unwrap<T>(request: PromiseLike<{ data: T | null; error: { message: string } | null }>): Promise<T> {
   const { data, error } = await request;
   if (error) throw new Error(error.message);
   return data as T;
+}
+
+async function unwrapWithNotification<T>(
+  request: PromiseLike<{ data: T | null; error: { message: string } | null; notificationError?: string }>,
+): Promise<{ data: T; notificationError?: string }> {
+  const { data, error, notificationError } = await request;
+  if (error) throw new Error(error.message);
+  if (data === null) throw new Error('Worker tidak mengembalikan data yang tersimpan.');
+  return { data, ...(notificationError ? { notificationError } : {}) };
 }
 
 function withCarName<T extends { cars?: { name: string } | null }>(row: T): Omit<T, 'cars'> & { car_name: string } {
@@ -87,7 +101,7 @@ async function callWorker(path: string, payload: Record<string, unknown>) {
   if (!response.ok) throw new Error(result?.error ?? `Worker mengembalikan status ${response.status}.`);
 }
 
-async function createWorkerRentalCycle(payload: CreateRentalCycleInput): Promise<RentalRecord[]> {
+async function createWorkerRentalCycle(payload: CreateRentalCycleInput): Promise<RentalCycleCreateResult> {
   const session = getSession();
   if (!session?.token) throw new Error('Sesi login tidak valid. Silakan login ulang.');
   const response = await fetchWithTimeout(workerApiUrl('/api/rentals/create-cycle'), {
@@ -95,10 +109,13 @@ async function createWorkerRentalCycle(payload: CreateRentalCycleInput): Promise
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.token}` },
     body: JSON.stringify(payload),
   }, 20000, 'Penyimpanan Transportation melewati batas waktu. Periksa koneksi lalu muat ulang daftar sebelum mencoba lagi.');
-  const result = await response.json().catch(() => null) as { data?: RentalRecord[]; error?: string } | null;
+  const result = await response.json().catch(() => null) as { data?: RentalRecord[]; error?: string; notificationError?: string } | null;
   if (!response.ok) throw new Error(result?.error ?? `Worker mengembalikan status ${response.status}.`);
   if (!Array.isArray(result?.data)) throw new Error('Worker mengembalikan data siklus peminjaman yang tidak valid.');
-  return result.data;
+  return {
+    records: result.data,
+    ...(typeof result.notificationError === 'string' ? { notificationError: result.notificationError } : {}),
+  };
 }
 
 class ApiClient {
@@ -460,8 +477,8 @@ class ApiClient {
         purpose: typeof data.purpose === 'string' ? data.purpose : '',
         notes: typeof data.notes === 'string' ? data.notes : '',
       });
-      if (!rows[0]) throw new Error('Siklus peminjaman tidak menghasilkan unit.');
-      return rows[0];
+      if (!rows.records[0]) throw new Error('Siklus peminjaman tidak menghasilkan unit.');
+      return { rental: rows.records[0], ...(rows.notificationError ? { notificationError: rows.notificationError } : {}) };
     },
     notifyApproved: async (payload: {
       namaPemesan: string;
@@ -719,7 +736,8 @@ class ApiClient {
       };
 
       try {
-        return await unwrap<DailyNote>(supabase.from('daily_notes').insert(payload).select().single());
+        const { notificationError } = await unwrapWithNotification<DailyNote>(supabase.from('daily_notes').insert(payload).select().single());
+        return notificationError ? { notificationError } : {};
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Unknown error';
         if (message.includes('column') && message.includes('does not exist')) {

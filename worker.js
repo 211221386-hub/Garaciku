@@ -524,11 +524,17 @@ async function proxyMutation(env, user, body) {
     const error = result?.message ?? 'Database mutation failed.';
     return { status: isUnitScheduleConflict(error) ? 409 : response.status, error };
   }
+  const notificationErrors = table === 'daily_notes' && operation === 'insert' && [3, 4].includes(user.role)
+    ? await Promise.all((Array.isArray(result) ? result : [])
+      .filter((note) => note.status === 'pending_approval')
+      .map((note) => sendInvestigationSubmissionNotification(env, note)))
+    : [];
+  const notificationError = notificationErrors.find(Boolean);
   if (body.single) {
     if (!Array.isArray(result) || result.length === 0) return { status: 404, error: 'Record not found.' };
-    return { status: 200, data: result[0] };
+    return { status: 200, data: result[0], ...(notificationError ? { notificationError } : {}) };
   }
-  return { status: 200, data: result };
+  return { status: 200, data: result, ...(notificationError ? { notificationError } : {}) };
 }
 
 async function login(request, env) {
@@ -764,7 +770,97 @@ async function createRentalCycle(request, env, user, headers) {
     const error = typeof result?.message === 'string' ? result.message : 'Rental cycle creation failed.';
     return { status: isUnitScheduleConflict(error) ? 409 : 400, error };
   }
-  return { status: 201, data: result };
+  const notificationError = [3, 4].includes(user.role) && Array.isArray(result) && result.some((rental) => rental.status === 'pending')
+    ? await sendTransportationSubmissionNotification(env, result, body, renterName)
+    : null;
+  return { status: 201, data: result, ...(notificationError ? { notificationError } : {}) };
+}
+
+function toWibDateTime(date, time) {
+  const datePattern = /^\d{4}-\d{2}-\d{2}$/;
+  const timePattern = /^\d{2}:\d{2}(?::\d{2})?$/;
+  if (typeof date !== 'string' || !datePattern.test(date)
+    || typeof time !== 'string' || !timePattern.test(time)) return null;
+  const normalizedTime = time.length === 5 ? `${time}:00` : time;
+  const timestamp = Date.parse(`${date}T${normalizedTime}+07:00`);
+  return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null;
+}
+
+async function getVehicleDescription(env, carIds) {
+  const uniqueIds = [...new Set(carIds)];
+  const url = new URL(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/cars`);
+  url.searchParams.set('id', `in.(${uniqueIds.join(',')})`);
+  url.searchParams.set('select', 'id,name,plate_number');
+  const response = await fetch(url, { headers: serviceHeaders(env) });
+  const cars = await response.json().catch(() => null);
+  if (!response.ok || !Array.isArray(cars) || cars.length !== uniqueIds.length) {
+    return { error: 'Gagal memuat nama dan plat kendaraan untuk notifikasi admin.' };
+  }
+  const descriptions = cars.map((car) => [car.name, car.plate_number].filter((value) => typeof value === 'string' && value.trim()).join(' - '));
+  if (descriptions.some((description) => !description)) return { error: 'Nama atau plat kendaraan belum tersedia untuk notifikasi admin.' };
+  return { value: descriptions.join(', ') };
+}
+
+async function sendAdminSubmissionNotification(env, payload) {
+  if (!env.ADMIN_APPROVAL_AUTOMATION_URL) return 'Notifikasi approval admin belum dikonfigurasi pada Worker.';
+  try {
+    const response = await fetch(env.ADMIN_APPROVAL_AUTOMATION_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) return `Webhook notifikasi admin mengembalikan status ${response.status}.`;
+    return null;
+  } catch {
+    return 'Notifikasi approval admin gagal dikirim karena webhook tidak dapat dihubungi.';
+  }
+}
+
+async function sendTransportationSubmissionNotification(env, rentals, body, applicantName) {
+  try {
+    const start = toWibDateTime(body.start_date, body.start_time);
+    const end = toWibDateTime(body.end_date, body.end_time);
+    const purpose = typeof body.purpose === 'string' && body.purpose.trim() ? body.purpose.trim() : 'Tidak dicantumkan';
+    if (!start || !end || !applicantName || purpose.length > 500) {
+      return 'Data Transportation tidak lengkap atau tidak valid untuk notifikasi admin.';
+    }
+    const vehicleResult = await getVehicleDescription(env, rentals.map((rental) => rental.car_id));
+    if (vehicleResult.error) return vehicleResult.error;
+    return await sendAdminSubmissionNotification(env, {
+      jenis_peminjaman: 'Transportation',
+      nama_pemohon: applicantName,
+      kendaraan: vehicleResult.value,
+      tanggal_pinjam: start,
+      estimasi_pengembalian: end,
+      tujuan: purpose,
+    });
+  } catch {
+    return 'Notifikasi Transportation gagal dikirim karena data atau layanan notifikasi tidak tersedia.';
+  }
+}
+
+async function sendInvestigationSubmissionNotification(env, note) {
+  try {
+    const start = toWibDateTime(note.start_date, note.start_time ?? '00:00');
+    const end = toWibDateTime(note.end_date, note.end_time ?? '00:00');
+    const purpose = typeof note.content === 'string' ? note.content.trim() : '';
+    if (!start || !end || typeof note.created_name !== 'string' || !note.created_name.trim()
+      || !purpose || purpose.length > 500) {
+      return 'Data Investigation tidak lengkap atau tidak valid untuk notifikasi admin.';
+    }
+    const vehicleResult = await getVehicleDescription(env, [note.car_id]);
+    if (vehicleResult.error) return vehicleResult.error;
+    return await sendAdminSubmissionNotification(env, {
+      jenis_peminjaman: 'Investigation',
+      nama_pemohon: note.created_name.trim(),
+      kendaraan: vehicleResult.value,
+      tanggal_pinjam: start,
+      estimasi_pengembalian: end,
+      tujuan: purpose,
+    });
+  } catch {
+    return 'Notifikasi Investigation gagal dikirim karena data atau layanan notifikasi tidak tersedia.';
+  }
 }
 
 async function confirmRentalReturn(request, env, user) {
@@ -1799,7 +1895,10 @@ export default {
     if (url.pathname === '/api/rentals/create-cycle') {
       try {
         const result = await createRentalCycle(request, env, user, headers);
-        return Response.json(result.status >= 400 ? { error: result.error } : { data: result.data }, { status: result.status, headers });
+        return Response.json(result.status >= 400
+          ? { error: result.error }
+          : { data: result.data, ...(result.notificationError ? { notificationError: result.notificationError } : {}) },
+        { status: result.status, headers });
       } catch (error) {
         console.error('Rental cycle creation failed:', error);
         return Response.json({ error: 'Rental cycle creation failed.' }, { status: 503, headers });
@@ -1941,7 +2040,10 @@ export default {
         const result = url.pathname.endsWith('/query')
           ? await proxyQuery(env, user, body)
           : await proxyMutation(env, user, { ...body, operation: url.pathname.split('/').at(-1) });
-        return Response.json(result.status >= 400 ? { error: result.error } : { data: result.data }, { status: result.status, headers });
+        return Response.json(result.status >= 400
+          ? { error: result.error }
+          : { data: result.data, ...(result.notificationError ? { notificationError: result.notificationError } : {}) },
+        { status: result.status, headers });
       } catch (error) {
         console.error('Data proxy failed:', error);
         return Response.json({ error: error instanceof Error ? error.message : 'Data request failed.' }, { status: 400, headers });

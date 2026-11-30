@@ -185,7 +185,7 @@ export default function RentalScreen() {
         if (hasRentalConflict(latestReservations, form.car_id, duplicateForm.start_date, duplicateForm.end_date)) {
           throw new Error('Unit tidak tersedia pada rentang tanggal tersebut karena ada jadwal aktif atau sedang dalam perawatan.');
         }
-        await apiClient.notes.create({
+        const { notificationError } = await apiClient.notes.create({
           car_id: form.car_id,
           section: duplicateForm.section.trim(),
           note_date: duplicateForm.start_date,
@@ -203,6 +203,9 @@ export default function RentalScreen() {
         });
         resetFormState();
         setSheet(false);
+        if (notificationError) {
+          Alert.alert('Investigation tersimpan, tetapi notifikasi Admin gagal dikirim', notificationError);
+        }
       } catch (error) {
         Alert.alert('Gagal menyimpan Investigation', error instanceof Error ? error.message : 'Terjadi kesalahan.');
       } finally {
@@ -232,7 +235,7 @@ export default function RentalScreen() {
     const today = new Date().toISOString().split('T')[0];
     setSaving(true);
     try {
-      await apiClient.rentals.createCycle({
+      const { notificationError } = await apiClient.rentals.createCycle({
         car_ids: selectedCarIds,
         ...(isAdmin ? {
           renter_name: rentalContact.name,
@@ -250,6 +253,9 @@ export default function RentalScreen() {
       setSheet(false);
       setSaving(false);
       void fetchRentals();
+      if (notificationError) {
+        Alert.alert('Transportation tersimpan, tetapi notifikasi Admin gagal dikirim', notificationError);
+      }
     } catch (error) {
       Alert.alert('Gagal menyimpan Transportation', error instanceof Error ? error.message : 'Terjadi kesalahan. Pastikan migration jadwal Transportation sudah dijalankan di Supabase.');
     } finally {

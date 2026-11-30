@@ -30,6 +30,7 @@ function envFor(role = profile.role) {
     AUTH_USERNAME_LIMITER: { limit: async () => ({ success: true }) },
     RENTAL_AUTOMATION_URL: 'https://automation.example.test/hook',
     INVESTIGATION_AUTOMATION_URL: 'https://investigation.example.test/hook',
+    ADMIN_APPROVAL_AUTOMATION_URL: 'https://admin-approval.example.test/hook',
     ASSETS: { fetch: async () => new Response('asset') },
     testRole: role,
   };
@@ -85,6 +86,7 @@ function mockFetch(role, databaseRows = [], userOverrides = {}, responseOverride
       return Response.json(rows, { status: 200 });
     }
     if (url.href.startsWith('https://automation.example.test/') || url.href.startsWith('https://investigation.example.test/')) return new Response(null, { status: 202 });
+    if (url.href.startsWith('https://admin-approval.example.test/')) return new Response(null, { status: 202 });
     throw new Error(`Unexpected fetch ${url.href}`);
   };
   return { calls, restore: () => { globalThis.fetch = originalFetch; } };
@@ -1307,6 +1309,103 @@ test('rental cycle creation allows role 2 to create an independent cycle', async
     assert.equal(response.status, 201);
     assert.equal(JSON.parse(rpc.options.body)._user_role, 2);
     assert.equal(JSON.parse(rpc.options.body)._end_date, null);
+  } finally {
+    mock.restore();
+  }
+});
+
+test('Transportation submission sends the admin Power Automate payload after creation', async () => {
+  const rentalRows = [{
+    id: 'rental-1',
+    car_id: '11111111-1111-4111-8111-111111111111',
+    status: 'pending',
+  }];
+  const mock = mockFetch(3, rentalRows, {}, {
+    '/rest/v1/cars': {
+      status: 200,
+      body: [{ id: rentalRows[0].car_id, name: 'Toyota Avanza', plate_number: 'B 1234 ABC' }],
+    },
+  });
+  try {
+    const token = await login(envFor(3), mock.calls);
+    const response = await worker.fetch(makeRequest('/api/rentals/create-cycle', {
+      car_ids: [rentalRows[0].car_id],
+      start_date: '2026-11-30',
+      start_time: '09:00',
+      end_date: '2026-11-30',
+      end_time: '17:00',
+      purpose: 'Dinas operasional',
+      notes: '',
+    }, token), envFor(3));
+    const result = await response.json();
+    const webhook = mock.calls.find((call) => call.url.href === 'https://admin-approval.example.test/hook');
+    assert.equal(response.status, 201);
+    assert.equal(result.notificationError, undefined);
+    assert.ok(webhook);
+    assert.deepEqual(JSON.parse(webhook.options.body), {
+      jenis_peminjaman: 'Transportation',
+      nama_pemohon: profile.full_name,
+      kendaraan: 'Toyota Avanza - B 1234 ABC',
+      tanggal_pinjam: '2026-11-30T02:00:00.000Z',
+      estimasi_pengembalian: '2026-11-30T10:00:00.000Z',
+      tujuan: 'Dinas operasional',
+    });
+  } finally {
+    mock.restore();
+  }
+});
+
+test('Investigation submission reports webhook failure without failing the saved request', async () => {
+  const note = {
+    id: 'note-1',
+    car_id: '11111111-1111-4111-8111-111111111111',
+    created_name: profile.full_name,
+    status: 'pending_approval',
+    start_date: '2026-11-30',
+    start_time: '10:00',
+    end_date: '2026-11-30',
+    end_time: '12:00',
+    content: 'Pengecekan unit',
+  };
+  const mock = mockFetch(3, {
+    rental_records: [],
+  }, {}, {
+    '/rest/v1/daily_notes': { status: 201, body: [note] },
+    '/rest/v1/cars': {
+      status: 200,
+      body: [{ id: note.car_id, name: 'Toyota Avanza', plate_number: 'B 1234 ABC' }],
+    },
+    '/hook': { status: 500, body: { message: 'Flow unavailable' } },
+  });
+  try {
+    const token = await login(envFor(3), mock.calls);
+    const response = await worker.fetch(makeRequest('/api/data/insert', {
+      table: 'daily_notes',
+      single: true,
+      values: {
+        car_id: note.car_id,
+        section: 'Operasional',
+        start_date: note.start_date,
+        start_time: note.start_time,
+        end_date: note.end_date,
+        end_time: note.end_time,
+        content: note.content,
+      },
+    }, token), envFor(3));
+    const result = await response.json();
+    const webhook = mock.calls.find((call) => call.url.href === 'https://admin-approval.example.test/hook');
+    assert.equal(response.status, 200);
+    assert.equal(result.data.id, note.id);
+    assert.match(result.notificationError, /status 500/);
+    assert.ok(webhook);
+    assert.deepEqual(JSON.parse(webhook.options.body), {
+      jenis_peminjaman: 'Investigation',
+      nama_pemohon: profile.full_name,
+      kendaraan: 'Toyota Avanza - B 1234 ABC',
+      tanggal_pinjam: '2026-11-30T03:00:00.000Z',
+      estimasi_pengembalian: '2026-11-30T05:00:00.000Z',
+      tujuan: 'Pengecekan unit',
+    });
   } finally {
     mock.restore();
   }

@@ -352,12 +352,19 @@ export default function CarDetailScreen() {
         detail: newNote.detail.trim(),
         need_trial_outside: newNote.need_trial_outside,
       };
+      let notificationError: string | undefined;
       if (editingNoteId) await apiClient.notes.update(editingNoteId, noteData);
-      else await apiClient.notes.create({ ...noteData, start_km: null, end_km: null, start_fuel: null, end_fuel: null });
+      else {
+        const result = await apiClient.notes.create({ ...noteData, start_km: null, end_km: null, start_fuel: null, end_fuel: null });
+        notificationError = result.notificationError;
+      }
       setEditingNoteId(null);
       setNewNote({ section: '', start_date: '', end_date: '', content: '', detail: '', need_trial_outside: null });
       setNoteSheet(false);
       await fetchAll();
+      if (notificationError) {
+        Alert.alert('Investigation tersimpan, tetapi notifikasi Admin gagal dikirim', notificationError);
+      }
     } catch (error) { Alert.alert('Gagal menyimpan catatan', error instanceof Error ? error.message : 'Terjadi kesalahan.'); }
     finally { setSubmitting(false); }
   };
@@ -513,10 +520,13 @@ export default function CarDetailScreen() {
     setSubmitting(true);
     try {
       const startDate = newRental.start_date || todayISO();
-      await apiClient.rentals.create({ car_id: id, renter_name: renterName, renter_email: renterEmail, renter_phone: renterPhone, start_date: startDate, end_date: newRental.end_date || null, purpose: newRental.purpose.trim(), notes: newRental.notes.trim(), status: 'active' });
+      const { notificationError } = await apiClient.rentals.create({ car_id: id, renter_name: renterName, renter_email: renterEmail, renter_phone: renterPhone, start_date: startDate, end_date: newRental.end_date || null, purpose: newRental.purpose.trim(), notes: newRental.notes.trim(), status: 'active' });
       setNewRental({ start_date: '', end_date: '', purpose: '', notes: '' });
       setRentalSheet(false);
       await fetchAll();
+      if (notificationError) {
+        Alert.alert('Transportation tersimpan, tetapi notifikasi Admin gagal dikirim', notificationError);
+      }
     } catch (error) { Alert.alert('Gagal menyimpan Transportation', error instanceof Error ? error.message : 'Terjadi kesalahan.'); }
     finally { setSubmitting(false); }
   };

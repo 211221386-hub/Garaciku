@@ -1,7 +1,7 @@
 import { getSession } from '@/lib/auth';
 
 type Filter = { column: string; operator: 'eq' | 'in'; value: unknown };
-type ApiResult = { data: any; error: { message: string } | null };
+type ApiResult = { data: any; error: { message: string } | null; notificationError?: string };
 type Operation = 'query' | 'insert' | 'update' | 'delete';
 
 export function workerApiUrl(path: string) {
@@ -83,9 +83,13 @@ class WorkerQuery implements PromiseLike<ApiResult> {
           values: this.values,
         }),
       });
-      const result = await response.json().catch(() => null) as { data?: unknown; error?: string } | null;
+      const result = await response.json().catch(() => null) as { data?: unknown; error?: string; notificationError?: string } | null;
       if (!response.ok) return { data: null, error: { message: result?.error ?? `Worker mengembalikan status ${response.status}.` } };
-      return { data: result?.data ?? null, error: null };
+      return {
+        data: result?.data ?? null,
+        error: null,
+        ...(typeof result?.notificationError === 'string' ? { notificationError: result.notificationError } : {}),
+      };
     } catch (error) {
       return { data: null, error: { message: error instanceof Error ? error.message : 'Gagal menghubungi Worker.' } };
     }

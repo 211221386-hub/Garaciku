@@ -14,9 +14,10 @@ The app authenticates against `public.users` through the Cloudflare Worker. The 
    - `SUPABASE_SERVICE_ROLE_KEY`: Supabase service-role key. Never expose it as an `EXPO_PUBLIC_*` variable.
    - `APP_JWT_SECRET`: random secret of at least 32 bytes.
    - `RENTAL_AUTOMATION_URL`: Power Automate webhook URL.
+   - `ADMIN_APPROVAL_AUTOMATION_URL`: Power Automate webhook URL for new Transportation and Investigation requests.
 6. If running the Express API, set `APP_JWT_SECRET` to the same value, set `APP_ORIGIN`, and keep `DATABASE_URL` private.
 
-Remove `EXPO_PUBLIC_SUPABASE_URL`, `EXPO_PUBLIC_SUPABASE_ANON_KEY`, and `EXPO_PUBLIC_RENTAL_AUTOMATION_URL` from app build environments. For native builds, set only `EXPO_PUBLIC_API_BASE_URL` to the Worker origin. Rotate the existing Power Automate webhook URL before storing its replacement as `RENTAL_AUTOMATION_URL`, since the previous URL was exposed through a public environment variable.
+Remove `EXPO_PUBLIC_SUPABASE_URL`, `EXPO_PUBLIC_SUPABASE_ANON_KEY`, and `EXPO_PUBLIC_RENTAL_AUTOMATION_URL` from app build environments. For native builds, set only `EXPO_PUBLIC_API_BASE_URL` to the Worker origin. Rotate webhook URLs that have been exposed, then store replacements as Worker secrets rather than in source code or app build variables.
 
 ## Deploy order
 
