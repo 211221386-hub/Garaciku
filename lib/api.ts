@@ -163,6 +163,19 @@ class ApiClient {
       if (!result?.user || !result.token || !result.expiresAt) throw new Error('Respons pendaftaran tidak valid.');
       return { user: result.user, token: result.token, expiresAt: result.expiresAt };
     },
+    acceptAgreement: async (): Promise<AppUser> => {
+      const session = getSession();
+      if (!session?.token) throw new Error('Sesi login tidak valid. Silakan login ulang.');
+      const response = await fetch(workerApiUrl('/api/auth/accept-agreement'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.token}` },
+        body: JSON.stringify({ accepted: true }),
+      });
+      const result = await response.json().catch(() => null) as { data?: AppUser; error?: string } | null;
+      if (!response.ok) throw new Error(result?.error ?? `Worker mengembalikan status ${response.status}.`);
+      if (!result?.data) throw new Error('Worker tidak mengembalikan data persetujuan yang tersimpan.');
+      return result.data;
+    },
     updateProfile: async (profile: Pick<AppUser, 'full_name' | 'email' | 'phone'>): Promise<AppUser> => {
       const session = getSession();
       if (!session?.token) throw new Error('Sesi login tidak valid. Silakan login ulang.');

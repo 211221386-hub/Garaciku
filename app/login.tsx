@@ -4,6 +4,7 @@ import { router } from 'expo-router';
 import { CircleAlert } from 'lucide-react-native';
 import { apiClient } from '@/lib/api';
 import { createSession, getSession, hasValidSession } from '@/lib/auth';
+import { getPostLoginRoute } from '@/lib/agreement';
 import { Colors, Spacing, Typography, Radius } from '@/lib/theme';
 
 const roleLabels: Record<number, string> = {
@@ -33,7 +34,8 @@ export default function LoginScreen() {
     }
 
     if (hasValidSession()) {
-      router.replace(getSession()?.user.must_reset_password ? '/first-login' as never : '/(tabs)');
+      const session = getSession();
+      if (session) router.replace(getPostLoginRoute(session.user) as never);
       return;
     }
 
@@ -47,7 +49,7 @@ export default function LoginScreen() {
 
       const sessionUser = loginResult.user ?? loginResult;
       createSession(sessionUser, loginResult.token, loginResult.expiresAt);
-      router.replace(sessionUser.must_reset_password ? '/first-login' as never : '/(tabs)');
+      router.replace(getPostLoginRoute(sessionUser) as never);
     } catch (error) {
       const message = error instanceof Error ? error.message : '';
       setLoginError(message || 'Terjadi kesalahan saat login. Silakan coba lagi.');
@@ -86,7 +88,7 @@ export default function LoginScreen() {
     try {
       const result = await apiClient.users.register(username.trim(), fullName.trim(), email.trim(), phone.trim(), password);
       createSession(result.user, result.token, result.expiresAt);
-      router.replace('/(tabs)');
+      router.replace(getPostLoginRoute(result.user) as never);
     } catch (error) {
       setFeedbackTitle('Pendaftaran gagal');
       setLoginError(error instanceof Error ? error.message : 'Terjadi kesalahan saat membuat akun.');

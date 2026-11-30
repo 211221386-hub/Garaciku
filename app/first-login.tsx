@@ -4,6 +4,7 @@ import { router } from 'expo-router';
 import { Button } from '@/components/Button';
 import { Field } from '@/components/Field';
 import { createSession, getSession } from '@/lib/auth';
+import { getPostLoginRoute } from '@/lib/agreement';
 import { apiClient } from '@/lib/api';
 import { Colors, Radius, Spacing, Typography } from '@/lib/theme';
 
@@ -43,7 +44,7 @@ export default function FirstLoginScreen() {
         new_password: password,
       });
       createSession(user, currentSession.token, currentSession.expiresAt);
-      router.replace('/(tabs)');
+      router.replace(getPostLoginRoute(user) as never);
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : 'Gagal menyelesaikan pengaturan akun.');
     } finally {

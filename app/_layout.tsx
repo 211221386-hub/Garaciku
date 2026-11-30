@@ -10,6 +10,7 @@ import {
 } from '@expo-google-fonts/plus-jakarta-sans';
 import { useFrameworkReady } from '@/hooks/useFrameworkReady';
 import { clearSession, getSession } from '@/lib/auth';
+import { hasAcceptedAgreement } from '@/lib/agreement';
 
 SplashScreen.preventAutoHideAsync();
 
@@ -32,16 +33,23 @@ export default function RootLayout() {
 
   useEffect(() => {
     const checkSession = () => {
-      const isPublicRoute = pathname === '/' || pathname === '/login' || pathname === '/dashboard';
+      const isPublicRoute = pathname === '/' || pathname === '/login';
       const session = getSession();
       const isFirstLoginRoute = pathname === '/first-login';
+      const isAgreementRoute = pathname === '/agreement';
       if (!isPublicRoute && !session) {
         clearSession();
         router.replace('/login');
         return;
       }
-      if (session?.user.must_reset_password && !isFirstLoginRoute) router.replace('/first-login' as never);
-      else if (session && !session.user.must_reset_password && isFirstLoginRoute) router.replace('/(tabs)');
+      if (!session) return;
+      if (session.user.must_reset_password) {
+        if (!isFirstLoginRoute) router.replace('/first-login' as never);
+      } else if (!hasAcceptedAgreement(session.user)) {
+        if (!isAgreementRoute) router.replace('/agreement' as never);
+      } else if (isFirstLoginRoute || isAgreementRoute || pathname === '/' || pathname === '/login') {
+        router.replace('/(tabs)');
+      }
     };
 
     checkSession();
@@ -59,6 +67,7 @@ export default function RootLayout() {
         <Stack.Screen name="index" options={{ headerShown: false }} />
         <Stack.Screen name="login" options={{ headerShown: false }} />
         <Stack.Screen name="first-login" options={{ headerShown: false, gestureEnabled: false }} />
+        <Stack.Screen name="agreement" options={{ headerShown: false, gestureEnabled: false }} />
         <Stack.Screen name="dashboard" options={{ headerShown: false }} />
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="car/[id]" options={{ headerShown: false, animation: 'slide_from_right' }} />

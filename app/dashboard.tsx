@@ -2,9 +2,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Alert, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { createElement, type ChangeEvent } from 'react';
 import { BarChart3, CalendarDays, Download, RefreshCw, Search, TriangleAlert, Wrench } from 'lucide-react-native';
+import { router } from 'expo-router';
 import { Colors, Typography } from '@/lib/theme';
 import { workerApiUrl } from '@/lib/supabase';
 import { DateField } from '@/components/DateField';
+import { getSession } from '@/lib/auth';
 
 type UnitStatus = 'available' | 'rented' | 'service' | 'attention';
 type HistoryType = 'service' | 'rental' | 'inspection' | 'transport' | 'damage';
@@ -71,9 +73,24 @@ export default function DashboardScreen() {
   const loadData = async (unitOverride = unit) => {
     setLoading(true);
     try {
+      const session = getSession();
+      if (!session?.token) {
+        router.replace('/login');
+        return;
+      }
       const params = new URLSearchParams();
       if (start) params.set('start', start); if (end) params.set('end', end); if (unitOverride !== 'all') params.set('unit', unitOverride);
-      const response = await fetch(`${workerApiUrl('/api/dashboard')}?${params.toString()}`);
+      const response = await fetch(`${workerApiUrl('/api/dashboard')}?${params.toString()}`, {
+        headers: { Authorization: `Bearer ${session.token}` },
+      });
+      if (response.status === 401) {
+        router.replace('/login');
+        return;
+      }
+      if (response.status === 403) {
+        router.replace('/agreement' as never);
+        return;
+      }
       if (!response.ok) throw new Error(`Dashboard API ${response.status}`);
       const result = await response.json() as DashboardData;
       if (!Array.isArray(result.histories)) throw new Error('Format data riwayat tidak valid.');

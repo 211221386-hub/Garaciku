@@ -10,6 +10,8 @@ export type AppUser = {
   role: UserRole;
   is_active: boolean;
   must_reset_password: boolean;
+  agreement_version: string | null;
+  agreement_accepted_at: string | null;
   created_at: string;
 };
 

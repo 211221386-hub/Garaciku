@@ -14,8 +14,8 @@ import { TransportationReturnActions } from '@/components/TransportationReturnAc
 type ApprovalRental = RentalRecord & { car_name: string };
 type ApprovalInvestigation = DailyNote & { car_name: string };
 type ApprovalQueueItem =
-  | { kind: 'transportation'; item: ApprovalRental }
-  | { kind: 'investigation'; item: ApprovalInvestigation };
+  | { kind: 'transportation'; item: ApprovalRental; vehicleName: string; plateNumber: string }
+  | { kind: 'investigation'; item: ApprovalInvestigation; vehicleName: string; plateNumber: string };
 const canApprove = () => [1, 2].includes(getSession()?.user.role ?? 0);
 const investigationStatusConfig: Record<DailyNote['status'], { label: string; backgroundColor: string; color: string }> = {
   pending_approval: { label: 'Menunggu persetujuan', backgroundColor: '#FEF3C7', color: '#92400E' },
@@ -140,9 +140,27 @@ export default function ApprovalScreen() {
     }
   };
 
+  const carsById = new Map(cars.map((car) => [car.id, car] as const));
   const approvalItems: ApprovalQueueItem[] = activeTab === 'transportation'
-    ? rentals.map((item) => ({ kind: 'transportation' as const, item }))
-    : investigations.map((item) => ({ kind: 'investigation' as const, item }));
+    ? rentals.map((item) => {
+      const carId = item.status === 'pending' ? selectedCars[item.id] ?? item.car_id : item.car_id;
+      const car = carsById.get(carId);
+      return {
+        kind: 'transportation' as const,
+        item,
+        vehicleName: car?.name || item.car_name || 'Mobil tidak diketahui',
+        plateNumber: car?.plate_number || '',
+      };
+    })
+    : investigations.map((item) => {
+      const car = carsById.get(item.car_id);
+      return {
+        kind: 'investigation' as const,
+        item,
+        vehicleName: car?.name || item.car_name || 'Mobil tidak diketahui',
+        plateNumber: car?.plate_number || '',
+      };
+    });
   approvalItems.sort((first, second) => second.item.start_date.localeCompare(first.item.start_date));
   const transportationCount = counts?.transportation ?? 0;
   const investigationCount = counts?.investigation ?? 0;
@@ -203,6 +221,7 @@ export default function ApprovalScreen() {
               <View style={[styles.pending, { backgroundColor: statusConfig[entry.item.status].backgroundColor }]}><Text style={[styles.pendingText, { color: statusConfig[entry.item.status].color }]}>{statusConfig[entry.item.status].label}</Text></View>
             </View>
             <Text style={styles.meta}>{formatDate(entry.item.start_date)}{entry.item.end_date ? ` - ${formatDate(entry.item.end_date)}` : ''}</Text>
+            <Text style={styles.vehicle}>{entry.vehicleName} · Plat: {entry.plateNumber || 'Tidak tersedia'}</Text>
             <Text style={styles.purpose}>{entry.item.purpose || 'Tanpa tujuan Transportation'}</Text>
             {canApprove() && entry.item.status === 'pending' ? (
               <>
@@ -238,7 +257,6 @@ export default function ApprovalScreen() {
               <View style={styles.icon}><ClipboardCheck size={18} color={Colors.primary} strokeWidth={2.2} /></View>
               <View style={styles.cardBody}>
                 <Text style={styles.name}>{entry.item.created_name || 'Pengguna'}</Text>
-                <Text style={styles.email}>{entry.item.car_name}</Text>
               </View>
               <View style={styles.typeBadge}><Text style={styles.typeBadgeText}>Investigation</Text></View>
               <View style={[styles.pending, { backgroundColor: investigationStatusConfig[entry.item.status].backgroundColor }]}>
@@ -246,6 +264,7 @@ export default function ApprovalScreen() {
               </View>
             </View>
             <Text style={styles.meta}>{formatDate(entry.item.start_date)}{entry.item.end_date ? ` - ${formatDate(entry.item.end_date)}` : ''}</Text>
+            <Text style={styles.vehicle}>{entry.vehicleName} · Plat: {entry.plateNumber || 'Tidak tersedia'}</Text>
             <Text style={styles.purpose}>{entry.item.content || entry.item.section || 'Investigation'}</Text>
             {entry.item.detail ? <Text style={styles.waiting}>{entry.item.detail}</Text> : null}
             {canApprove() && entry.item.status === 'pending_approval' ? (
@@ -364,6 +383,7 @@ const styles = StyleSheet.create({
   typeBadge: { backgroundColor: Colors.primaryLight, borderRadius: Radius.pill, paddingHorizontal: Spacing.sm, paddingVertical: 4, marginRight: Spacing.xs },
   typeBadgeText: { color: Colors.primary, fontSize: Typography.xs, fontFamily: Typography.fontSemiBold },
   meta: { fontSize: Typography.sm, fontFamily: Typography.fontRegular, color: Colors.textTertiary, marginTop: Spacing.md },
+  vehicle: { fontSize: Typography.sm, fontFamily: Typography.fontMedium, color: Colors.textSecondary, marginTop: Spacing.xs },
   purpose: { fontSize: Typography.sm, fontFamily: Typography.fontMedium, color: Colors.textPrimary, marginTop: Spacing.xs },
   label: { fontSize: Typography.sm, fontFamily: Typography.fontMedium, color: Colors.textSecondary, marginTop: Spacing.md, marginBottom: Spacing.xs },
   carPicker: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.xs },

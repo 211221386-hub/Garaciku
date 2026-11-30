@@ -16,6 +16,8 @@ const profile = {
   role: 1,
   is_active: true,
   must_reset_password: false,
+  agreement_version: '1.0',
+  agreement_accepted_at: '2026-11-30T00:00:00.000Z',
   created_at: '2026-01-01T00:00:00Z',
 };
 
@@ -62,10 +64,16 @@ function mockFetch(role, databaseRows = [], userOverrides = {}, responseOverride
     }
     if (url.pathname === '/rest/v1/rpc/auth_register') {
       const values = JSON.parse(options.body);
-      return Response.json([{ ...profile, username: values._username, full_name: values._full_name, email: values._email, phone: values._phone, role: 4, must_reset_password: false }]);
+      const registeredUser = { ...profile, username: values._username, full_name: values._full_name, email: values._email, phone: values._phone, role: 4, must_reset_password: false, agreement_version: null, agreement_accepted_at: null };
+      Object.assign(currentUser, registeredUser);
+      return Response.json([registeredUser]);
     }
     if (url.pathname === '/rest/v1/rpc/review_daily_note') {
       return Response.json({ id: 'note-1', status: 'active' });
+    }
+    if (url.pathname === '/rest/v1/rpc/complete_user_first_login') {
+      if (Array.isArray(databaseRows) && databaseRows[0]) Object.assign(currentUser, databaseRows[0]);
+      return Response.json(databaseRows);
     }
     if ([
       '/rest/v1/rpc/create_rental_cycle',
@@ -77,7 +85,11 @@ function mockFetch(role, databaseRows = [], userOverrides = {}, responseOverride
       return Response.json(databaseRows);
     }
     if (url.pathname === '/rest/v1/users') {
-      if (options.method === 'PATCH') return Response.json([{ ...currentUser, ...JSON.parse(options.body) }]);
+      if (options.method === 'PATCH') {
+        Object.assign(currentUser, JSON.parse(options.body));
+        return Response.json([currentUser]);
+      }
+      if (url.searchParams.get('select')?.includes('username')) return Response.json([currentUser]);
       return Response.json(Array.isArray(databaseRows) ? [currentUser] : databaseRows.users ?? [currentUser]);
     }
     if (url.pathname.startsWith('/rest/v1/')) {
@@ -170,6 +182,71 @@ test('registration creates a Viewer account and returns a signed session', async
     assert.equal(JSON.parse(rpcCall.options.body)._phone, '08123456789');
     assert.equal(JSON.parse(rpcCall.options.body)._password, 'valid-password');
     assert.equal(rpcCall.options.headers.apikey, 'test-service-role-key');
+  } finally {
+    mock.restore();
+  }
+});
+
+test('new accounts cannot access application data before accepting the agreement', async () => {
+  const mock = mockFetch(4, [], { agreement_version: null, agreement_accepted_at: null });
+  try {
+    const token = await login(envFor(4), mock.calls);
+    const before = mock.calls.length;
+    const response = await worker.fetch(makeRequest('/api/data/query', {
+      table: 'cars',
+      select: '*',
+      filters: [],
+      single: false,
+    }, token), envFor(4));
+    const result = await response.json();
+    assert.equal(response.status, 403);
+    assert.match(result.error, /Persetujuan penggunaan aplikasi wajib/);
+    assert.equal(mock.calls.slice(before).some((call) => call.url.pathname === '/rest/v1/cars'), false);
+    const dashboardResponse = await worker.fetch(new Request('https://garaciku.example.test/api/dashboard', {
+      headers: { Authorization: `Bearer ${token}` },
+    }), envFor(4));
+    assert.equal(dashboardResponse.status, 403);
+  } finally {
+    mock.restore();
+  }
+});
+
+test('agreement acceptance stores the server-controlled version and timestamp', async () => {
+  const mock = mockFetch(3, [], { agreement_version: null, agreement_accepted_at: null });
+  try {
+    const token = await login(envFor(3), mock.calls);
+    const response = await worker.fetch(makeRequest('/api/auth/accept-agreement', {
+      accepted: true,
+      agreement_version: 'spoofed-version',
+    }, token), envFor(3));
+    const result = await response.json();
+    const update = mock.calls.find((call) => call.url.pathname === '/rest/v1/users' && call.options.method === 'PATCH');
+    const values = JSON.parse(update.options.body);
+    assert.equal(response.status, 200);
+    assert.equal(values.agreement_version, '1.0');
+    assert.ok(Number.isFinite(Date.parse(values.agreement_accepted_at)));
+    assert.equal(result.data.agreement_version, '1.0');
+    assert.equal(result.data.agreement_accepted_at, values.agreement_accepted_at);
+    const dataResponse = await worker.fetch(makeRequest('/api/data/query', {
+      table: 'cars',
+      select: '*',
+      filters: [],
+      single: false,
+    }, token), envFor(3));
+    assert.equal(dataResponse.status, 200);
+  } finally {
+    mock.restore();
+  }
+});
+
+test('agreement acceptance rejects an unchecked request', async () => {
+  const mock = mockFetch(3, [], { agreement_version: null, agreement_accepted_at: null });
+  try {
+    const token = await login(envFor(3), mock.calls);
+    const response = await worker.fetch(makeRequest('/api/auth/accept-agreement', { accepted: false }, token), envFor(3));
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, /Persetujuan wajib/);
+    assert.equal(mock.calls.some((call) => call.url.pathname === '/rest/v1/users' && call.options.method === 'PATCH'), false);
   } finally {
     mock.restore();
   }
@@ -1239,7 +1316,10 @@ test('dashboard history maps service, rental, and daily note fields into table r
   };
   const mock = mockFetch(1, rows);
   try {
-    const response = await worker.fetch(new Request('https://garaciku.example.test/api/dashboard'), envFor(1));
+    const token = await login(envFor(1), mock.calls);
+    const response = await worker.fetch(new Request('https://garaciku.example.test/api/dashboard', {
+      headers: { Authorization: `Bearer ${token}` },
+    }), envFor(1));
     const result = await response.json();
     assert.equal(response.status, 200);
     assert.deepEqual(result.histories.filter((history) => ['service-1', 'rental-1', 'note-1'].includes(history.id)), [

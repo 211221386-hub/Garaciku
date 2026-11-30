@@ -11,6 +11,8 @@ const TABLES = new Set([
   'vehicle_inspection_photos',
 ]);
 
+const CURRENT_AGREEMENT_VERSION = '1.0';
+
 const COLUMNS = {
   users: new Set(['id', 'username', 'full_name', 'email', 'phone', 'role', 'is_active', 'must_reset_password', 'created_at']),
   cars: new Set(['id', 'name', 'brand', 'model', 'year', 'plate_number', 'color', 'photo_url', 'operational_status', 'periodic_service_start_date', 'annual_tax_due_date', 'plate_tax_due_date', 'created_at']),
@@ -91,7 +93,7 @@ async function verifyToken(token, secret) {
 async function getUserById(env, userId) {
   const url = new URL(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/users`);
   url.searchParams.set('id', `eq.${userId}`);
-  url.searchParams.set('select', 'id,username,full_name,email,phone,role,is_active,must_reset_password,created_at');
+  url.searchParams.set('select', 'id,username,full_name,email,phone,role,is_active,must_reset_password,agreement_version,agreement_accepted_at,created_at');
   url.searchParams.set('limit', '1');
   const response = await fetch(url, { headers: serviceHeaders(env) });
   if (!response.ok) throw new Error('User profile lookup failed.');
@@ -565,7 +567,8 @@ async function login(request, env) {
   });
   const result = await response.json().catch(() => null);
   if (!response.ok || !Array.isArray(result) || !result[0]) return { status: 401, error: 'Username or password is invalid.' };
-  const user = result[0];
+  const user = await getUserById(env, result[0].id);
+  if (!user) return { status: 401, error: 'Username or password is invalid.' };
   const expiresAt = Math.floor(Date.now() / 1000) + 8 * 60 * 60;
   const token = await signToken({ sub: user.id, exp: expiresAt }, env.APP_JWT_SECRET);
   return { status: 200, data: { user, token, expiresAt: expiresAt * 1000 } };
@@ -608,7 +611,8 @@ async function register(request, env) {
   const result = await response.json().catch(() => null);
   if (!response.ok) throw new Error('Account registration failed.');
   if (!Array.isArray(result) || !result[0]) return { status: 409, error: 'Username is already taken.' };
-  const user = result[0];
+  const user = await getUserById(env, result[0].id);
+  if (!user) throw new Error('Registered user profile lookup failed.');
   const expiresAt = Math.floor(Date.now() / 1000) + 8 * 60 * 60;
   const token = await signToken({ sub: user.id, exp: expiresAt }, env.APP_JWT_SECRET);
   return { status: 201, data: { user, token, expiresAt: expiresAt * 1000 } };
@@ -631,7 +635,7 @@ async function updateUserProfile(request, env, user) {
 
   const url = new URL(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/users`);
   url.searchParams.set('id', `eq.${user.id}`);
-  url.searchParams.set('select', 'id,username,full_name,email,phone,role,is_active,must_reset_password,created_at');
+  url.searchParams.set('select', 'id,username,full_name,email,phone,role,is_active,must_reset_password,agreement_version,agreement_accepted_at,created_at');
   const response = await fetch(url, {
     method: 'PATCH',
     headers: serviceHeaders(env, { 'Content-Type': 'application/json', Prefer: 'return=representation' }),
@@ -677,6 +681,34 @@ async function completeFirstLogin(request, env, user) {
   if (!response.ok || !Array.isArray(result) || !result[0]) {
     return { status: 409, error: typeof result?.message === 'string' ? result.message : 'Onboarding akun gagal disimpan.' };
   }
+  const updatedUser = await getUserById(env, user.id);
+  if (!updatedUser) return { status: 404, error: 'Profil pengguna tidak ditemukan setelah onboarding.' };
+  return { status: 200, data: updatedUser };
+}
+
+async function acceptAgreement(request, env, user) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return { status: 400, error: 'Invalid JSON body.' };
+  }
+  if (body?.accepted !== true) return { status: 400, error: 'Persetujuan wajib diberikan untuk melanjutkan.' };
+
+  const url = new URL(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/users`);
+  url.searchParams.set('id', `eq.${user.id}`);
+  url.searchParams.set('select', 'id,username,full_name,email,phone,role,is_active,must_reset_password,agreement_version,agreement_accepted_at,created_at');
+  const response = await fetch(url, {
+    method: 'PATCH',
+    headers: serviceHeaders(env, { 'Content-Type': 'application/json', Prefer: 'return=representation' }),
+    body: JSON.stringify({
+      agreement_version: CURRENT_AGREEMENT_VERSION,
+      agreement_accepted_at: new Date().toISOString(),
+    }),
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok) return { status: 400, error: result?.message ?? 'Gagal menyimpan persetujuan.' };
+  if (!Array.isArray(result) || !result[0]) return { status: 404, error: 'Profil pengguna tidak ditemukan.' };
   return { status: 200, data: result[0] };
 }
 
@@ -1798,6 +1830,7 @@ export default {
     const routes = new Set([
       '/api/auth/login',
       '/api/auth/register',
+      '/api/auth/accept-agreement',
       '/api/dashboard',
       '/api/auth/complete-profile',
       '/api/profile/update',
@@ -1835,6 +1868,14 @@ export default {
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers });
     if (url.pathname === '/api/dashboard' && request.method === 'GET') {
       try {
+        const user = await authenticate(request, env);
+        if (!user) return Response.json({ error: 'Session is invalid or expired.' }, { status: 401, headers });
+        if (user.must_reset_password) {
+          return Response.json({ error: 'Selesaikan penggantian password dan profil sebelum menggunakan aplikasi.' }, { status: 403, headers });
+        }
+        if (user.agreement_version !== CURRENT_AGREEMENT_VERSION || !user.agreement_accepted_at) {
+          return Response.json({ error: 'Persetujuan penggunaan aplikasi wajib diberikan sebelum melanjutkan.' }, { status: 403, headers });
+        }
         return Response.json(await getDashboard(env, request), { status: 200, headers });
       } catch (error) {
         console.error('Dashboard data query failed:', error);
@@ -1864,6 +1905,16 @@ export default {
     }
     if (!user) return Response.json({ error: 'Session is invalid or expired.' }, { status: 401, headers });
 
+    if (url.pathname === '/api/auth/accept-agreement') {
+      try {
+        const result = await acceptAgreement(request, env, user);
+        return Response.json(result.status >= 400 ? { error: result.error } : { data: result.data }, { status: result.status, headers });
+      } catch (error) {
+        console.error('Agreement acceptance failed:', error);
+        return Response.json({ error: 'Gagal menyimpan persetujuan penggunaan aplikasi.' }, { status: 503, headers });
+      }
+    }
+
     if (url.pathname === '/api/auth/complete-profile') {
       try {
         const result = await completeFirstLogin(request, env, user);
@@ -1876,6 +1927,9 @@ export default {
 
     if (user.must_reset_password) {
       return Response.json({ error: 'Selesaikan penggantian password dan profil sebelum menggunakan aplikasi.' }, { status: 403, headers });
+    }
+    if (user.agreement_version !== CURRENT_AGREEMENT_VERSION || !user.agreement_accepted_at) {
+      return Response.json({ error: 'Persetujuan penggunaan aplikasi wajib diberikan sebelum melanjutkan.' }, { status: 403, headers });
     }
 
     if (url.pathname === '/api/rental-created') {
