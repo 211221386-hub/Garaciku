@@ -16,11 +16,11 @@ const CURRENT_AGREEMENT_VERSION = '1.0';
 const COLUMNS = {
   users: new Set(['id', 'username', 'full_name', 'email', 'phone', 'role', 'is_active', 'must_reset_password', 'created_at']),
   cars: new Set(['id', 'name', 'brand', 'model', 'year', 'plate_number', 'color', 'photo_url', 'operational_status', 'periodic_service_start_date', 'annual_tax_due_date', 'plate_tax_due_date', 'created_at']),
-  daily_notes: new Set(['id', 'car_id', 'created_by', 'created_name', 'section', 'note_date', 'start_date', 'start_time', 'end_date', 'end_time', 'start_km', 'end_km', 'start_fuel', 'end_fuel', 'content', 'detail', 'status', 'return_confirmed_by', 'return_confirmed_at', 'reviewed_by', 'reviewed_at', 'created_at']),
+  daily_notes: new Set(['id', 'car_id', 'created_by', 'created_name', 'section', 'note_date', 'start_date', 'start_time', 'end_date', 'end_time', 'start_km', 'end_km', 'start_fuel', 'end_fuel', 'content', 'detail', 'need_trial_outside', 'rejection_comment', 'status', 'return_confirmed_by', 'return_confirmed_at', 'reviewed_by', 'reviewed_at', 'created_at']),
   completeness_items: new Set(['id', 'car_id', 'name', 'is_present', 'reminder_type', 'next_due_date', 'created_at']),
   damages: new Set(['id', 'car_id', 'rental_id', 'daily_note_id', 'is_return_draft', 'description', 'severity', 'status', 'reported_date', 'resolved_date', 'created_at']),
   service_records: new Set(['id', 'car_id', 'service_date', 'service_type', 'description', 'cost', 'mileage', 'workshop', 'status', 'next_service_date', 'next_service_mileage', 'reminder_enabled', 'is_recurring', 'reminder_interval_months', 'reminder_interval_mileage', 'created_name', 'created_at']),
-  rental_records: new Set(['id', 'car_id', 'user_id', 'renter_name', 'renter_email', 'renter_phone', 'start_date', 'start_time', 'end_date', 'end_time', 'total_cost', 'purpose', 'status', 'approved_by', 'approved_at', 'return_confirmed_by', 'return_confirmed_at', 'notes', 'created_at']),
+  rental_records: new Set(['id', 'car_id', 'user_id', 'renter_name', 'renter_email', 'renter_phone', 'start_date', 'start_time', 'end_date', 'end_time', 'total_cost', 'purpose', 'rejection_comment', 'status', 'approved_by', 'approved_at', 'return_confirmed_by', 'return_confirmed_at', 'notes', 'created_at']),
   vehicle_inspections: new Set(['id', 'car_id', 'inspector_user_id', 'inspector_name', 'inspection_date', 'mileage', 'model_snapshot', 'plate_snapshot', 'status', 'checked_prepared_by', 'checked_prepared_name', 'checked_prepared_at', 'approved_by', 'approved_name', 'approved_at', 'created_at']),
   vehicle_inspection_items: new Set(['id', 'inspection_id', 'category', 'item_name', 'result', 'remark', 'countermeasure', 'sort_order', 'created_at']),
   vehicle_inspection_photos: new Set(['id', 'item_id', 'object_path', 'created_at']),
@@ -763,7 +763,7 @@ async function createRentalCycle(request, env, user, headers) {
     ? body.renter_phone.trim()
     : (typeof user.phone === 'string' ? user.phone.trim() : '');
   if (!body || typeof body !== 'object' || Array.isArray(body)
-    || !Array.isArray(body.car_ids) || body.car_ids.length === 0 || body.car_ids.length > 25
+    || !Array.isArray(body.car_ids) || body.car_ids.length !== 1
     || body.car_ids.some((carId) => typeof carId !== 'string' || !uuidPattern.test(carId))
     || new Set(body.car_ids).size !== body.car_ids.length
     || !renterName
@@ -1563,7 +1563,9 @@ async function reviewDailyNote(request, env, user) {
 
   const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
   if (!body || typeof body.note_id !== 'string' || !uuidPattern.test(body.note_id)
-    || !['approved', 'rejected'].includes(body.decision)) {
+    || !['approved', 'rejected'].includes(body.decision)
+    || (body.decision === 'rejected' && (typeof body.rejection_comment !== 'string'
+      || !body.rejection_comment.trim() || body.rejection_comment.trim().length > 500))) {
     return { status: 400, error: 'Data review Investigation tidak valid.' };
   }
 
@@ -1575,6 +1577,7 @@ async function reviewDailyNote(request, env, user) {
       _reviewed_by: user.id,
       _user_role: user.role,
       _decision: body.decision,
+      _rejection_comment: body.decision === 'rejected' ? body.rejection_comment.trim() : null,
     }),
   });
   const result = await response.json().catch(() => null);
@@ -1691,14 +1694,21 @@ async function rejectRentalCycleUnit(request, env, user) {
   }
 
   const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-  if (!body || typeof body.rental_id !== 'string' || !uuidPattern.test(body.rental_id)) {
-    return { status: 400, error: 'ID rental tidak valid.' };
+  if (!body || typeof body.rental_id !== 'string' || !uuidPattern.test(body.rental_id)
+    || typeof body.rejection_comment !== 'string' || !body.rejection_comment.trim()
+    || body.rejection_comment.trim().length > 500) {
+    return { status: 400, error: 'ID rental atau alasan penolakan tidak valid.' };
   }
 
   const response = await fetch(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/rpc/reject_rental_cycle_unit`, {
     method: 'POST',
     headers: serviceHeaders(env, { 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ _rental_id: body.rental_id, _rejected_by: user.id, _user_role: user.role }),
+    body: JSON.stringify({
+      _rental_id: body.rental_id,
+      _rejected_by: user.id,
+      _user_role: user.role,
+      _rejection_comment: body.rejection_comment.trim(),
+    }),
   });
   const result = await response.json().catch(() => null);
   if (!response.ok) return { status: 409, error: typeof result?.message === 'string' ? result.message : 'Penolakan rental gagal.' };

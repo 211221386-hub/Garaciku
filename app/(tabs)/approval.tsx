@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react';
-import { Alert, FlatList, RefreshControl, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, FlatList, RefreshControl, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { Check, ClipboardCheck, X } from 'lucide-react-native';
 import { useFocusEffect } from 'expo-router';
 import { apiClient } from '@/lib/api';
@@ -43,8 +43,8 @@ export default function ApprovalScreen() {
   const [cars, setCars] = useState<{ id: string; name: string; plate_number: string }[]>([]);
   const [selectedCars, setSelectedCars] = useState<Record<string, string>>({});
   const [refreshing, setRefreshing] = useState(false);
-  const [decision, setDecision] = useState<{ rental: ApprovalRental; status: 'approved' | 'rejected' } | null>(null);
-  const [investigationDecision, setInvestigationDecision] = useState<{ note: ApprovalInvestigation; status: 'approved' | 'rejected' } | null>(null);
+  const [decision, setDecision] = useState<{ rental: ApprovalRental; status: 'approved' | 'rejected'; rejectionComment: string } | null>(null);
+  const [investigationDecision, setInvestigationDecision] = useState<{ note: ApprovalInvestigation; status: 'approved' | 'rejected'; rejectionComment: string } | null>(null);
   const [processingId, setProcessingId] = useState<string | null>(null);
   const [processingInvestigationId, setProcessingInvestigationId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -75,7 +75,7 @@ export default function ApprovalScreen() {
 
   useFocusEffect(useCallback(() => { fetchApprovals(); }, [fetchApprovals]));
 
-  const decide = async (rental: ApprovalRental, status: 'approved' | 'rejected') => {
+  const decide = async (rental: ApprovalRental, status: 'approved' | 'rejected', rejectionComment: string) => {
     const session = getSession();
     if (!session || ![1, 2].includes(session.user.role)) return;
     setProcessingId(rental.id);
@@ -88,6 +88,7 @@ export default function ApprovalScreen() {
         car_id: status === 'approved' ? approvedCarId : rental.car_id,
         approved_by: session.user.id,
         approved_at: new Date().toISOString(),
+        rejection_comment: rejectionComment.trim(),
       });
       if (status === 'approved') {
         try {
@@ -119,15 +120,15 @@ export default function ApprovalScreen() {
 
   const confirmDecision = (rental: ApprovalRental, status: 'approved' | 'rejected') => {
     setErrorMessage(null);
-    setDecision({ rental, status });
+    setDecision({ rental, status, rejectionComment: '' });
   };
 
-  const reviewInvestigation = async (note: ApprovalInvestigation, status: 'approved' | 'rejected') => {
+  const reviewInvestigation = async (note: ApprovalInvestigation, status: 'approved' | 'rejected', rejectionComment: string) => {
     if (!canApprove()) return;
     setProcessingInvestigationId(note.id);
     setErrorMessage(null);
     try {
-      const result = await apiClient.notes.review(note.id, status);
+      const result = await apiClient.notes.review(note.id, status, rejectionComment.trim());
       if (result.notificationError) {
         setNotificationError(`Investigation berhasil disetujui, tetapi notifikasi gagal dikirim: ${result.notificationError}`);
       }
@@ -223,6 +224,12 @@ export default function ApprovalScreen() {
             <Text style={styles.meta}>{formatDate(entry.item.start_date)}{entry.item.end_date ? ` - ${formatDate(entry.item.end_date)}` : ''}</Text>
             <Text style={styles.vehicle}>{entry.vehicleName} · Plat: {entry.plateNumber || 'Tidak tersedia'}</Text>
             <Text style={styles.purpose}>{entry.item.purpose || 'Tanpa tujuan Transportation'}</Text>
+            {entry.item.status === 'rejected' && entry.item.rejection_comment ? (
+              <View style={styles.rejectionComment}>
+                <Text style={styles.rejectionTitle}>Alasan penolakan</Text>
+                <Text style={styles.rejectionText}>{entry.item.rejection_comment}</Text>
+              </View>
+            ) : null}
             {canApprove() && entry.item.status === 'pending' ? (
               <>
                 <Text style={styles.label}>Mobil yang disetujui</Text>
@@ -266,19 +273,25 @@ export default function ApprovalScreen() {
             <Text style={styles.meta}>{formatDate(entry.item.start_date)}{entry.item.end_date ? ` - ${formatDate(entry.item.end_date)}` : ''}</Text>
             <Text style={styles.vehicle}>{entry.vehicleName} · Plat: {entry.plateNumber || 'Tidak tersedia'}</Text>
             <Text style={styles.purpose}>{entry.item.content || entry.item.section || 'Investigation'}</Text>
+            {entry.item.status === 'rejected' && entry.item.rejection_comment ? (
+              <View style={styles.rejectionComment}>
+                <Text style={styles.rejectionTitle}>Alasan penolakan</Text>
+                <Text style={styles.rejectionText}>{entry.item.rejection_comment}</Text>
+              </View>
+            ) : null}
             {entry.item.detail ? <Text style={styles.waiting}>{entry.item.detail}</Text> : null}
             {canApprove() && entry.item.status === 'pending_approval' ? (
               <View style={styles.actions}>
                 <TouchableOpacity
                   style={[styles.action, styles.reject]}
-                  onPress={() => setInvestigationDecision({ note: entry.item, status: 'rejected' })}
+                  onPress={() => setInvestigationDecision({ note: entry.item, status: 'rejected', rejectionComment: '' })}
                 >
                   <X size={17} color={Colors.error} />
                   <Text style={[styles.actionText, { color: Colors.error }]}>Tolak</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={[styles.action, styles.approve, processingInvestigationId === entry.item.id && styles.actionDisabled]}
-                  onPress={() => setInvestigationDecision({ note: entry.item, status: 'approved' })}
+                  onPress={() => setInvestigationDecision({ note: entry.item, status: 'approved', rejectionComment: '' })}
                   disabled={processingInvestigationId === entry.item.id}
                 >
                   <Check size={17} color={Colors.white} />
@@ -312,9 +325,23 @@ export default function ApprovalScreen() {
             </View>
             <Text style={styles.confirmTitle}>{decision.status === 'approved' ? 'Setujui Transportation?' : 'Tolak Transportation?'}</Text>
             <Text style={styles.confirmMessage}>{decision.status === 'approved' ? 'Permintaan' : 'Permintaan'} {decision.rental.renter_name} akan {decision.status === 'approved' ? 'disetujui' : 'ditolak'}.</Text>
+            {decision.status === 'rejected' ? (
+              <View style={styles.rejectionInput}>
+                <Text style={styles.rejectionInputLabel}>Alasan penolakan* (maks. 500 karakter)</Text>
+                <TextInput
+                  value={decision.rejectionComment}
+                  onChangeText={(rejectionComment) => setDecision((current) => current ? { ...current, rejectionComment } : current)}
+                  placeholder="Jelaskan alasan penolakan kepada peminjam"
+                  placeholderTextColor={Colors.textTertiary}
+                  maxLength={500}
+                  multiline
+                  style={styles.rejectionTextInput}
+                />
+              </View>
+            ) : null}
             <View style={styles.confirmActions}>
               <TouchableOpacity style={[styles.confirmButton, styles.cancelButton]} onPress={() => setDecision(null)}><Text style={styles.cancelButtonText}>Batal</Text></TouchableOpacity>
-              <TouchableOpacity style={[styles.confirmButton, decision.status === 'approved' ? styles.approve : styles.reject, processingId === decision.rental.id && styles.actionDisabled]} disabled={processingId === decision.rental.id} onPress={() => { void decide(decision.rental, decision.status); }}><Text style={[styles.actionText, { color: decision.status === 'approved' ? Colors.white : Colors.error }]}>{processingId === decision.rental.id ? 'Memproses...' : decision.status === 'approved' ? 'Approve' : 'Tolak'}</Text></TouchableOpacity>
+              <TouchableOpacity style={[styles.confirmButton, decision.status === 'approved' ? styles.approve : styles.reject, (processingId === decision.rental.id || (decision.status === 'rejected' && !decision.rejectionComment.trim())) && styles.actionDisabled]} disabled={processingId === decision.rental.id || (decision.status === 'rejected' && !decision.rejectionComment.trim())} onPress={() => { void decide(decision.rental, decision.status, decision.rejectionComment); }}><Text style={[styles.actionText, { color: decision.status === 'approved' ? Colors.white : Colors.error }]}>{processingId === decision.rental.id ? 'Memproses...' : decision.status === 'approved' ? 'Approve' : 'Tolak'}</Text></TouchableOpacity>
             </View>
           </View>
         </View>
@@ -327,12 +354,26 @@ export default function ApprovalScreen() {
             </View>
             <Text style={styles.confirmTitle}>{investigationDecision.status === 'approved' ? 'Setujui Investigation?' : 'Tolak Investigation?'}</Text>
             <Text style={styles.confirmMessage}>Investigation dari {investigationDecision.note.created_name || 'pengguna'} akan {investigationDecision.status === 'approved' ? 'disetujui' : 'ditolak'}.</Text>
+            {investigationDecision.status === 'rejected' ? (
+              <View style={styles.rejectionInput}>
+                <Text style={styles.rejectionInputLabel}>Alasan penolakan* (maks. 500 karakter)</Text>
+                <TextInput
+                  value={investigationDecision.rejectionComment}
+                  onChangeText={(rejectionComment) => setInvestigationDecision((current) => current ? { ...current, rejectionComment } : current)}
+                  placeholder="Jelaskan alasan penolakan kepada peminjam"
+                  placeholderTextColor={Colors.textTertiary}
+                  maxLength={500}
+                  multiline
+                  style={styles.rejectionTextInput}
+                />
+              </View>
+            ) : null}
             <View style={styles.confirmActions}>
               <TouchableOpacity style={[styles.confirmButton, styles.cancelButton]} onPress={() => setInvestigationDecision(null)}><Text style={styles.cancelButtonText}>Batal</Text></TouchableOpacity>
               <TouchableOpacity
-                style={[styles.confirmButton, investigationDecision.status === 'approved' ? styles.approve : styles.reject, processingInvestigationId === investigationDecision.note.id && styles.actionDisabled]}
-                disabled={processingInvestigationId === investigationDecision.note.id}
-                onPress={() => { void reviewInvestigation(investigationDecision.note, investigationDecision.status); }}
+                style={[styles.confirmButton, investigationDecision.status === 'approved' ? styles.approve : styles.reject, (processingInvestigationId === investigationDecision.note.id || (investigationDecision.status === 'rejected' && !investigationDecision.rejectionComment.trim())) && styles.actionDisabled]}
+                onPress={() => { void reviewInvestigation(investigationDecision.note, investigationDecision.status, investigationDecision.rejectionComment); }}
+                disabled={processingInvestigationId === investigationDecision.note.id || (investigationDecision.status === 'rejected' && !investigationDecision.rejectionComment.trim())}
               >
                 <Text style={[styles.actionText, { color: investigationDecision.status === 'approved' ? Colors.white : Colors.error }]}>{processingInvestigationId === investigationDecision.note.id ? 'Memproses...' : investigationDecision.status === 'approved' ? 'Approve' : 'Tolak'}</Text>
               </TouchableOpacity>
@@ -385,6 +426,9 @@ const styles = StyleSheet.create({
   meta: { fontSize: Typography.sm, fontFamily: Typography.fontRegular, color: Colors.textTertiary, marginTop: Spacing.md },
   vehicle: { fontSize: Typography.sm, fontFamily: Typography.fontMedium, color: Colors.textSecondary, marginTop: Spacing.xs },
   purpose: { fontSize: Typography.sm, fontFamily: Typography.fontMedium, color: Colors.textPrimary, marginTop: Spacing.xs },
+  rejectionComment: { marginTop: Spacing.sm, padding: Spacing.sm, borderRadius: Radius.md, backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FECACA' },
+  rejectionTitle: { color: Colors.error, fontSize: Typography.xs, fontFamily: Typography.fontSemiBold, marginBottom: 2 },
+  rejectionText: { color: Colors.textPrimary, fontSize: Typography.sm, fontFamily: Typography.fontRegular, lineHeight: 20 },
   label: { fontSize: Typography.sm, fontFamily: Typography.fontMedium, color: Colors.textSecondary, marginTop: Spacing.md, marginBottom: Spacing.xs },
   carPicker: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.xs },
   carChip: { paddingHorizontal: Spacing.sm, paddingVertical: Spacing.xs, borderRadius: Radius.pill, backgroundColor: Colors.surfaceAlt },
@@ -404,6 +448,9 @@ const styles = StyleSheet.create({
   rejectIcon: { backgroundColor: '#FEE2E2' },
   confirmTitle: { fontSize: Typography.xl, fontFamily: Typography.fontBold, color: Colors.textPrimary, textAlign: 'center' },
   confirmMessage: { fontSize: Typography.sm, fontFamily: Typography.fontRegular, color: Colors.textSecondary, lineHeight: 21, textAlign: 'center', marginTop: Spacing.sm },
+  rejectionInput: { width: '100%', marginTop: Spacing.md, alignSelf: 'stretch' },
+  rejectionInputLabel: { color: Colors.textSecondary, fontSize: Typography.sm, fontFamily: Typography.fontMedium, marginBottom: Spacing.xs },
+  rejectionTextInput: { minHeight: 92, borderWidth: 1, borderColor: Colors.border, borderRadius: Radius.md, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, color: Colors.textPrimary, backgroundColor: Colors.surface, fontSize: Typography.sm, fontFamily: Typography.fontRegular, textAlignVertical: 'top' },
   confirmActions: { flexDirection: 'row', gap: Spacing.sm, width: '100%', marginTop: Spacing.lg },
   confirmButton: { flex: 1, minHeight: 48, borderRadius: Radius.md, alignItems: 'center', justifyContent: 'center' },
   cancelButton: { backgroundColor: Colors.surfaceAlt },

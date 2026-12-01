@@ -58,6 +58,8 @@ Reminder pajak kendaraan memerlukan migration `20261123160000_vehicle_tax_remind
 
 Role 1 dan 2 dapat menyetujui atau menolak pengajuan Transportation dan Investigation. Terapkan migration `20261125120000_allow_role_2_approvals.sql` sebelum men-deploy versi Worker dan aplikasi yang memuat perubahan izin tersebut; Role 3 dan 4 tetap tidak memiliki izin approval.
 
+Alasan penolakan Transportation dan Investigation memerlukan migration `20261201120000_add_request_rejection_comments.sql` sebelum men-deploy Worker dan aplikasi terbaru. Admin wajib memasukkan alasan (maksimal 500 karakter); alasan tersimpan pada request dan ditampilkan di card riwayat peminjam.
+
 Migrasi awal menyertakan akun demo. Jangan memakai akun atau password demo untuk deployment produksi; siapkan kredensial produksi yang unik dan verifikasi login sebelum membuka aplikasi ke pengguna.
 
 ### Bulk Onboarding User

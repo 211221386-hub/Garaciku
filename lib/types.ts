@@ -56,6 +56,7 @@ export type DailyNote = {
   content: string;
   detail: string;
   need_trial_outside: boolean;
+  rejection_comment: string | null;
   status: 'pending_approval' | 'active' | 'completed' | 'rejected';
   return_confirmed_by: string | null;
   return_confirmed_at: string | null;
@@ -183,6 +184,7 @@ export type RentalRecord = {
   end_time: string | null;
   total_cost: number | null;
   purpose: string;
+  rejection_comment: string | null;
   status: RentalStatus;
   approved_by: string | null;
   approved_at: string | null;

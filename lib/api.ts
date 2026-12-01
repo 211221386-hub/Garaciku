@@ -513,7 +513,7 @@ class ApiClient {
       const query = supabase.from('rental_records').update(data).eq('id', id);
       return unwrap<RentalRecord>(query.select().single());
     },
-    decideApproval: async (id: string, data: { status: 'approved' | 'rejected'; car_id: string; approved_by: string; approved_at: string }) => {
+    decideApproval: async (id: string, data: { status: 'approved' | 'rejected'; car_id: string; approved_by: string; approved_at: string; rejection_comment: string }) => {
       const session = getSession();
       if (!session || ![1, 2].includes(session.user.role)) throw new Error('Hanya Role 1 atau 2 yang dapat memproses approval.');
 
@@ -536,7 +536,7 @@ class ApiClient {
       const response = await fetch(workerApiUrl('/api/rentals/reject-unit'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.token}` },
-        body: JSON.stringify({ rental_id: id }),
+        body: JSON.stringify({ rental_id: id, rejection_comment: data.rejection_comment }),
       });
       const result = await response.json().catch(() => null) as { data?: RentalRecord; error?: string } | null;
       if (!response.ok) throw new Error(result?.error ?? `Worker mengembalikan status ${response.status}.`);
@@ -787,13 +787,13 @@ class ApiClient {
       if (!result?.data) throw new Error('Worker mengembalikan data catatan yang tidak valid.');
       return result.data;
     },
-    review: async (id: string, decision: 'approved' | 'rejected') => {
+    review: async (id: string, decision: 'approved' | 'rejected', rejectionComment = '') => {
       const session = getSession();
       if (!session || ![1, 2].includes(session.user.role)) throw new Error('Hanya Role 1 atau 2 yang dapat mereview Investigation.');
       const response = await fetch(workerApiUrl('/api/daily-notes/review'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.token}` },
-        body: JSON.stringify({ note_id: id, decision }),
+        body: JSON.stringify({ note_id: id, decision, rejection_comment: rejectionComment }),
       });
       const result = await response.json().catch(() => null) as { data?: DailyNote; error?: string; notificationError?: string } | null;
       if (!response.ok) throw new Error(result?.error ?? `Worker mengembalikan status ${response.status}.`);

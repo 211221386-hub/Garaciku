@@ -1196,6 +1196,7 @@ test('roles 1 and 2 can approve or reject Investigation submissions', async () =
         _reviewed_by: profile.id,
         _user_role: role,
         _decision: 'approved',
+        _rejection_comment: null,
       });
       const webhook = mock.calls.find((item) => item.url.href === 'https://investigation.example.test/hook');
       assert.ok(webhook);
@@ -1214,6 +1215,54 @@ test('roles 1 and 2 can approve or reject Investigation submissions', async () =
     } finally {
       mock.restore();
     }
+  }
+});
+
+test('Investigation rejection enforces and persists a trimmed comment of up to 500 characters', async () => {
+  const noteId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const mock = mockFetch(2, [], {}, {
+    '/rest/v1/rpc/review_daily_note': {
+      status: 200,
+      body: { id: noteId, status: 'rejected', rejection_comment: 'Tidak ada jadwal unit.' },
+    },
+  });
+  try {
+    const token = await login(envFor(2), mock.calls);
+    const response = await worker.fetch(makeRequest('/api/daily-notes/review', {
+      note_id: noteId,
+      decision: 'rejected',
+      rejection_comment: '  Tidak ada jadwal unit.  ',
+    }, token), envFor(2));
+    const result = await response.json();
+    const rpc = mock.calls.find((call) => call.url.pathname === '/rest/v1/rpc/review_daily_note');
+    assert.equal(response.status, 200);
+    assert.equal(result.data.rejection_comment, 'Tidak ada jadwal unit.');
+    assert.equal(JSON.parse(rpc.options.body)._rejection_comment, 'Tidak ada jadwal unit.');
+
+    const maxLengthResponse = await worker.fetch(makeRequest('/api/daily-notes/review', {
+      note_id: noteId,
+      decision: 'rejected',
+      rejection_comment: 'x'.repeat(500),
+    }, token), envFor(2));
+    assert.equal(maxLengthResponse.status, 200);
+    const maxLengthRpc = mock.calls.filter((call) => call.url.pathname === '/rest/v1/rpc/review_daily_note')[1];
+    assert.equal(JSON.parse(maxLengthRpc.options.body)._rejection_comment.length, 500);
+
+    const missingCommentResponse = await worker.fetch(makeRequest('/api/daily-notes/review', {
+      note_id: noteId,
+      decision: 'rejected',
+      rejection_comment: '   ',
+    }, token), envFor(2));
+    assert.equal(missingCommentResponse.status, 400);
+    const tooLongResponse = await worker.fetch(makeRequest('/api/daily-notes/review', {
+      note_id: noteId,
+      decision: 'rejected',
+      rejection_comment: 'x'.repeat(501),
+    }, token), envFor(2));
+    assert.equal(tooLongResponse.status, 400);
+    assert.equal(mock.calls.filter((call) => call.url.pathname === '/rest/v1/rpc/review_daily_note').length, 2);
+  } finally {
+    mock.restore();
   }
 });
 
@@ -1333,13 +1382,13 @@ test('dashboard history maps service, rental, and daily note fields into table r
   }
 });
 
-test('rental cycle creation uses the authenticated role and user for all selected cars', async () => {
-  const rentalRows = [{ id: 'rental-1', cycle_id: 'cycle-1' }, { id: 'rental-2', cycle_id: 'cycle-1' }];
+test('rental cycle creation uses the authenticated role and user for the selected car', async () => {
+  const rentalRows = [{ id: 'rental-1', cycle_id: 'cycle-1' }];
   const mock = mockFetch(3, rentalRows);
   try {
     const token = await login(envFor(3), mock.calls);
     const response = await worker.fetch(makeRequest('/api/rentals/create-cycle', {
-      car_ids: ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'],
+      car_ids: ['11111111-1111-4111-8111-111111111111'],
       user_id: 'another-user',
       user_role: 1,
       renter_name: 'Spoofed Name',
@@ -1360,10 +1409,33 @@ test('rental cycle creation uses the authenticated role and user for all selecte
     assert.equal(rpc.options.headers.apikey, 'test-service-role-key');
     assert.equal(parameters._user_id, profile.id);
     assert.equal(parameters._user_role, 3);
-    assert.deepEqual(parameters._car_ids, ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222']);
+    assert.deepEqual(parameters._car_ids, ['11111111-1111-4111-8111-111111111111']);
     assert.equal(parameters._renter_name, profile.full_name);
     assert.equal(parameters._renter_email, 'test@example.com');
     assert.equal(parameters._renter_phone, '08123456789');
+  } finally {
+    mock.restore();
+  }
+});
+
+test('rental cycle creation rejects requests with multiple cars before database access', async () => {
+  const mock = mockFetch(3);
+  try {
+    const token = await login(envFor(3), mock.calls);
+    const callsBeforeCreate = mock.calls.length;
+    const response = await worker.fetch(makeRequest('/api/rentals/create-cycle', {
+      car_ids: ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'],
+      start_date: '2026-10-22',
+      start_time: '09:00',
+      end_date: '2026-10-24',
+      end_time: '17:00',
+      purpose: 'Business trip',
+      notes: '',
+    }, token), envFor(3));
+    const result = await response.json();
+    assert.equal(response.status, 400);
+    assert.equal(result.error, 'Data siklus peminjaman tidak valid.');
+    assert.equal(mock.calls.slice(callsBeforeCreate).some((call) => call.url.pathname === '/rest/v1/rpc/create_rental_cycle'), false);
   } finally {
     mock.restore();
   }
@@ -1632,11 +1704,12 @@ test('roles 1 and 2 can approve a rental cycle unit through the dedicated endpoi
 
 test('roles 1 and 2 can reject a rental cycle unit through the dedicated endpoint', async () => {
   for (const role of [1, 2]) {
-    const mock = mockFetch(role, { id: 'rental-1', status: 'rejected' });
+    const mock = mockFetch(role, { id: 'rental-1', status: 'rejected', rejection_comment: 'Jadwal tidak tersedia.' });
     try {
       const token = await login(envFor(role), mock.calls);
       const response = await worker.fetch(makeRequest('/api/rentals/reject-unit', {
         rental_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        rejection_comment: ' Jadwal tidak tersedia. ',
       }, token), envFor(role));
       const result = await response.json();
       const rpc = mock.calls.find((call) => call.url.pathname === '/rest/v1/rpc/reject_rental_cycle_unit');
@@ -1645,9 +1718,39 @@ test('roles 1 and 2 can reject a rental cycle unit through the dedicated endpoin
       assert.equal(result.data.status, 'rejected');
       assert.equal(parameters._rejected_by, profile.id);
       assert.equal(parameters._user_role, role);
+      assert.equal(parameters._rejection_comment, 'Jadwal tidak tersedia.');
     } finally {
       mock.restore();
     }
+  }
+});
+
+test('Transportation rejection enforces the 500-character comment limit before calling the database', async () => {
+  const mock = mockFetch(1);
+  try {
+    const token = await login(envFor(1), mock.calls);
+    const maxLengthResponse = await worker.fetch(makeRequest('/api/rentals/reject-unit', {
+      rental_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      rejection_comment: 'x'.repeat(500),
+    }, token), envFor(1));
+    assert.equal(maxLengthResponse.status, 200);
+    const rpcCalls = mock.calls.filter((call) => call.url.pathname === '/rest/v1/rpc/reject_rental_cycle_unit');
+    assert.equal(JSON.parse(rpcCalls[0].options.body)._rejection_comment.length, 500);
+
+    const response = await worker.fetch(makeRequest('/api/rentals/reject-unit', {
+      rental_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      rejection_comment: '   ',
+    }, token), envFor(1));
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, /alasan penolakan/i);
+    const tooLongResponse = await worker.fetch(makeRequest('/api/rentals/reject-unit', {
+      rental_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      rejection_comment: 'x'.repeat(501),
+    }, token), envFor(1));
+    assert.equal(tooLongResponse.status, 400);
+    assert.equal(mock.calls.filter((call) => call.url.pathname === '/rest/v1/rpc/reject_rental_cycle_unit').length, 1);
+  } finally {
+    mock.restore();
   }
 });
 

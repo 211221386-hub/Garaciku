@@ -158,8 +158,8 @@ export default function RentalScreen() {
       Alert.alert('Pilih mobil terlebih dahulu', 'Pilih salah satu mobil sebelum menyimpan data.');
       return;
     }
-    if (recordKind === 'rental' && selectedCarIds.length === 0) {
-      Alert.alert('Pilih unit terlebih dahulu', 'Pilih minimal satu unit untuk siklus Transportation ini.');
+    if (recordKind === 'rental' && selectedCarIds.length !== 1) {
+      Alert.alert('Pilih satu unit', 'Setiap peminjam hanya dapat mengajukan satu unit Transportation.');
       return;
     }
 
@@ -318,14 +318,14 @@ export default function RentalScreen() {
 
         {selectedRangeValid ? (
           <>
-            <Text style={styles.label}>{recordKind === 'rental' ? 'Pilih Unit (bisa lebih dari satu)*' : 'Unit tersedia*'}</Text>
+            <Text style={styles.label}>{recordKind === 'rental' ? 'Pilih satu unit*' : 'Unit tersedia*'}</Text>
             {availabilityLoading ? <Text style={styles.availabilityMessage}>Memeriksa ketersediaan unit...</Text> : (
               <View style={styles.carPicker}>
                 {availableCars.map((car) => {
                   const selected = recordKind === 'rental' ? selectedCarIds.includes(car.id) : form.car_id === car.id;
                   return <TouchableOpacity key={car.id} onPress={() => {
                     if (recordKind === 'rental') {
-                      setSelectedCarIds((current) => current.includes(car.id) ? current.filter((id) => id !== car.id) : [...current, car.id]);
+                      setSelectedCarIds((current) => current.includes(car.id) ? [] : [car.id]);
                     } else {
                       setForm({ ...form, car_id: car.id });
                     }
