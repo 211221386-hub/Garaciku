@@ -60,6 +60,8 @@ Role 1 dan 2 dapat menyetujui atau menolak pengajuan Transportation dan Investig
 
 Alasan penolakan Transportation dan Investigation memerlukan migration `20261201120000_add_request_rejection_comments.sql` sebelum men-deploy Worker dan aplikasi terbaru. Admin wajib memasukkan alasan (maksimal 500 karakter); alasan tersimpan pada request dan ditampilkan di card riwayat peminjam.
 
+Fitur lupa password memerlukan migration `20261202090000_self_service_password_reset.sql` sebelum Worker dan aplikasi terbaru di-deploy. Pengguna meminta kode OTP yang dikirim ke email profil melalui Power Automate; kode berlaku 10 menit dan maksimal lima percobaan. Respons permintaan dibuat sama untuk username terdaftar maupun tidak agar tidak membocorkan keberadaan akun.
+
 Migrasi awal menyertakan akun demo. Jangan memakai akun atau password demo untuk deployment produksi; siapkan kredensial produksi yang unik dan verifikasi login sebelum membuka aplikasi ke pengguna.
 
 ### Bulk Onboarding User
@@ -100,6 +102,7 @@ Konfigurasi Wrangler juga membatasi login menjadi 20 request per menit per IP da
 | `RENTAL_AUTOMATION_URL` | Tidak | URL webhook notifikasi rental. Atur sebagai Worker secret jika integrasi digunakan. |
 | `INVESTIGATION_AUTOMATION_URL` | Tidak | URL webhook notifikasi Investigation setelah disetujui. Atur sebagai Worker secret jika integrasi digunakan. |
 | `ADMIN_APPROVAL_AUTOMATION_URL` | Tidak | URL webhook Power Automate untuk notifikasi pengajuan Transportation dan Investigation yang menunggu approval. Atur sebagai Worker secret. |
+| `PASSWORD_RESET_AUTOMATION_URL` | Untuk lupa password | URL webhook Power Automate khusus untuk mengirim kode reset password. Jangan gunakan flow notifikasi approval admin. |
 
 Atur secret deployment dengan Wrangler:
 
@@ -109,9 +112,25 @@ npx wrangler secret put APP_JWT_SECRET
 npx wrangler secret put RENTAL_AUTOMATION_URL
 npx wrangler secret put INVESTIGATION_AUTOMATION_URL
 npx wrangler secret put ADMIN_APPROVAL_AUTOMATION_URL
+npx wrangler secret put PASSWORD_RESET_AUTOMATION_URL
 ```
 
 Jalankan perintah webhook hanya jika integrasi notifikasi digunakan. Wrangler akan meminta nilai secret secara interaktif.
+
+Flow Power Automate password reset menerima body JSON berikut, lalu mengirim `code` ke alamat `email`. Jangan masukkan URL webhook ke aplikasi atau variabel `EXPO_PUBLIC_*`.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "email": { "type": "string" },
+    "recipient_name": { "type": "string" },
+    "code": { "type": "string" },
+    "expires_in_minutes": { "type": "integer" }
+  },
+  "required": ["email", "recipient_name", "code", "expires_in_minutes"]
+}
+```
 
 ## Perintah
 

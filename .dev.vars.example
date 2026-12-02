@@ -8,3 +8,5 @@ APP_JWT_SECRET=replace-with-at-least-32-random-bytes
 # INVESTIGATION_AUTOMATION_URL=
 # Optional: set this to notify Admins about pending Transportation and Investigation requests.
 # ADMIN_APPROVAL_AUTOMATION_URL=
+# Optional: set this to send password-reset codes through a dedicated Power Automate flow.
+# PASSWORD_RESET_AUTOMATION_URL=

@@ -168,6 +168,12 @@ export default function LoginScreen() {
           />
         </View>
 
+        {!isRegistering ? (
+          <TouchableOpacity style={styles.forgotPasswordButton} onPress={() => router.push('/forgot-password' as never)} disabled={loading}>
+            <Text style={styles.forgotPasswordText}>Lupa password?</Text>
+          </TouchableOpacity>
+        ) : null}
+
         {isRegistering && (
           <View style={styles.inputWrap}>
             <Text style={styles.label}>Konfirmasi password</Text>
@@ -330,6 +336,16 @@ const styles = StyleSheet.create({
   switchModeText: {
     fontSize: Typography.sm,
     fontFamily: Typography.fontMedium,
+    color: Colors.primary,
+  },
+  forgotPasswordButton: {
+    alignSelf: 'flex-end',
+    marginTop: -Spacing.xs,
+    marginBottom: Spacing.md,
+  },
+  forgotPasswordText: {
+    fontSize: Typography.sm,
+    fontFamily: Typography.fontSemiBold,
     color: Colors.primary,
   },
   modalOverlay: {

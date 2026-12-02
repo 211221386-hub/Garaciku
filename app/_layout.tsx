@@ -33,7 +33,7 @@ export default function RootLayout() {
 
   useEffect(() => {
     const checkSession = () => {
-      const isPublicRoute = pathname === '/' || pathname === '/login';
+      const isPublicRoute = pathname === '/' || pathname === '/login' || pathname === '/forgot-password';
       const session = getSession();
       const isFirstLoginRoute = pathname === '/first-login';
       const isAgreementRoute = pathname === '/agreement';
@@ -47,7 +47,7 @@ export default function RootLayout() {
         if (!isFirstLoginRoute) router.replace('/first-login' as never);
       } else if (!hasAcceptedAgreement(session.user)) {
         if (!isAgreementRoute) router.replace('/agreement' as never);
-      } else if (isFirstLoginRoute || isAgreementRoute || pathname === '/' || pathname === '/login') {
+      } else if (isFirstLoginRoute || isAgreementRoute || pathname === '/' || pathname === '/login' || pathname === '/forgot-password') {
         router.replace('/(tabs)');
       }
     };
@@ -66,6 +66,7 @@ export default function RootLayout() {
       <Stack screenOptions={{ headerShown: false }}>
         <Stack.Screen name="index" options={{ headerShown: false }} />
         <Stack.Screen name="login" options={{ headerShown: false }} />
+        <Stack.Screen name="forgot-password" options={{ headerShown: false }} />
         <Stack.Screen name="first-login" options={{ headerShown: false, gestureEnabled: false }} />
         <Stack.Screen name="agreement" options={{ headerShown: false, gestureEnabled: false }} />
         <Stack.Screen name="dashboard" options={{ headerShown: false }} />

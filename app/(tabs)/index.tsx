@@ -12,6 +12,7 @@ import { getSession } from '@/lib/auth';
 export default function CarsScreen() {
   const [cars, setCars] = useState<Car[]>([]);
   const [carStatuses, setCarStatuses] = useState<Record<string, CarStatusInfo>>({});
+  const [carFuelLevels, setCarFuelLevels] = useState<Record<string, number | null>>({});
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const isRestrictedRole = ![1, 2].includes(getSession()?.user.role ?? 4);
@@ -21,6 +22,14 @@ export default function CarsScreen() {
       const data = await apiClient.cars.getAll();
       setCars(data);
       setLoading(false);
+
+      setCarFuelLevels({});
+      try {
+        setCarFuelLevels(await apiClient.cars.getFuelLevels(data.map((car) => car.id)));
+      } catch (fuelError) {
+        console.error('Gagal memuat fuel akhir mobil.', fuelError);
+        Alert.alert('Fuel mobil belum tersedia', fuelError instanceof Error ? fuelError.message : 'Terjadi kesalahan saat memuat fuel akhir mobil.');
+      }
 
       try {
         const statusResult = await apiClient.cars.getStatuses(data.map((car) => car.id));
@@ -94,6 +103,7 @@ export default function CarsScreen() {
                   disabled={unavailableToUser}
                   statusLabel={carStatus.status}
                   statusDetail={carStatus.renter_name ? `Peminjam: ${carStatus.renter_name}` : null}
+                  fuelLevel={carFuelLevels[car.id]}
                 />
               );
             })}

@@ -33,6 +33,7 @@ function envFor(role = profile.role) {
     RENTAL_AUTOMATION_URL: 'https://automation.example.test/hook',
     INVESTIGATION_AUTOMATION_URL: 'https://investigation.example.test/hook',
     ADMIN_APPROVAL_AUTOMATION_URL: 'https://admin-approval.example.test/hook',
+    PASSWORD_RESET_AUTOMATION_URL: 'https://password-reset.example.test/hook',
     ASSETS: { fetch: async () => new Response('asset') },
     testRole: role,
   };
@@ -68,6 +69,10 @@ function mockFetch(role, databaseRows = [], userOverrides = {}, responseOverride
       Object.assign(currentUser, registeredUser);
       return Response.json([registeredUser]);
     }
+    if (url.pathname === '/rest/v1/rpc/issue_password_reset') {
+      return Response.json([{ email: currentUser.email, recipient_name: currentUser.full_name }]);
+    }
+    if (url.pathname === '/rest/v1/rpc/complete_password_reset') return Response.json(true);
     if (url.pathname === '/rest/v1/rpc/review_daily_note') {
       return Response.json({ id: 'note-1', status: 'active' });
     }
@@ -99,6 +104,7 @@ function mockFetch(role, databaseRows = [], userOverrides = {}, responseOverride
     }
     if (url.href.startsWith('https://automation.example.test/') || url.href.startsWith('https://investigation.example.test/')) return new Response(null, { status: 202 });
     if (url.href.startsWith('https://admin-approval.example.test/')) return new Response(null, { status: 202 });
+    if (url.href.startsWith('https://password-reset.example.test/')) return new Response(null, { status: 202 });
     throw new Error(`Unexpected fetch ${url.href}`);
   };
   return { calls, restore: () => { globalThis.fetch = originalFetch; } };
@@ -405,6 +411,90 @@ test('login rate limit also applies per normalized username', async () => {
   }
 });
 
+test('password reset requests return the same response for unknown users and email codes only for matching accounts', async () => {
+  const responses = [];
+  for (const knownUser of [true, false]) {
+    const mock = mockFetch(1, [], {}, {
+      '/rest/v1/rpc/issue_password_reset': {
+        status: 200,
+        body: knownUser ? [{ email: 'test@example.com', recipient_name: 'Test User' }] : [],
+      },
+    });
+    try {
+      const response = await worker.fetch(makeRequest('/api/auth/password-reset/request', {
+        username: 'EMP001',
+      }), envFor(1));
+      const result = await response.json();
+      assert.equal(response.status, 200);
+      responses.push(result.data.message);
+
+      const emailCall = mock.calls.find((call) => call.url.href === 'https://password-reset.example.test/hook');
+      if (knownUser) {
+        const rpc = mock.calls.find((call) => call.url.pathname === '/rest/v1/rpc/issue_password_reset');
+        const rpcBody = JSON.parse(rpc.options.body);
+        assert.match(rpcBody._code, /^\d{6}$/);
+        assert.ok(emailCall);
+        assert.deepEqual(JSON.parse(emailCall.options.body), {
+          email: 'test@example.com',
+          recipient_name: 'Test User',
+          code: rpcBody._code,
+          expires_in_minutes: 10,
+        });
+        assert.equal(JSON.stringify(result).includes(rpcBody._code), false);
+      } else {
+        assert.equal(emailCall, undefined);
+      }
+    } finally {
+      mock.restore();
+    }
+  }
+  assert.equal(responses[0], responses[1]);
+});
+
+test('password reset request rate limits before accessing account data', async () => {
+  const mock = mockFetch(1);
+  try {
+    const env = envFor(1);
+    env.AUTH_IP_LIMITER = { limit: async () => ({ success: false }) };
+    const response = await worker.fetch(makeRequest('/api/auth/password-reset/request', {
+      username: 'EMP001',
+    }), env);
+    assert.equal(response.status, 429);
+    assert.equal(mock.calls.some((call) => call.url.pathname === '/rest/v1/rpc/issue_password_reset'), false);
+  } finally {
+    mock.restore();
+  }
+});
+
+test('password reset completion accepts a valid code and rejects expired or invalid codes generically', async () => {
+  for (const accepted of [true, false]) {
+    const mock = mockFetch(1, [], {}, {
+      '/rest/v1/rpc/complete_password_reset': { status: 200, body: accepted },
+    });
+    try {
+      const response = await worker.fetch(makeRequest('/api/auth/password-reset/complete', {
+        username: 'EMP001',
+        code: '012345',
+        new_password: 'a-new-valid-password',
+      }), envFor(1));
+      const result = await response.json();
+      const rpc = mock.calls.find((call) => call.url.pathname === '/rest/v1/rpc/complete_password_reset');
+      assert.equal(JSON.parse(rpc.options.body)._username, 'EMP001');
+      assert.equal(JSON.parse(rpc.options.body)._code, '012345');
+      assert.equal(JSON.parse(rpc.options.body)._new_password, 'a-new-valid-password');
+      if (accepted) {
+        assert.equal(response.status, 200);
+        assert.deepEqual(result.data, { success: true });
+      } else {
+        assert.equal(response.status, 400);
+        assert.equal(result.error, 'Kode tidak valid atau sudah kedaluwarsa.');
+      }
+    } finally {
+      mock.restore();
+    }
+  }
+});
+
 test('authenticated data query is proxied and returned in the expected envelope', async () => {
   const mock = mockFetch(1, [{ id: 'car-1', name: 'Zenix' }]);
   try {
@@ -540,6 +630,48 @@ test('car status queries include rentals from other users for roles 3 and 4', as
     } finally {
       mock.restore();
     }
+  }
+});
+
+test('car fuel levels use the latest submitted Transportation or Investigation return itinerary', async () => {
+  const carId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const unusedCarId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const rentalId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const noteId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  const mock = mockFetch(3, [], {}, {
+    '/rest/v1/rental_records': {
+      status: 200,
+      body: [{ id: rentalId, car_id: carId }],
+    },
+    '/rest/v1/daily_notes': {
+      status: 200,
+      body: [{ id: noteId, car_id: carId, status: 'completed', end_fuel: 10, return_confirmed_at: '2026-10-01T00:00:00Z' }],
+    },
+    '/rest/v1/rental_return_itineraries': {
+      status: 200,
+      body: [{ rental_id: rentalId, end_fuel: 80, submitted_at: '2026-11-20T00:00:00Z' }],
+    },
+    '/rest/v1/daily_note_return_itineraries': {
+      status: 200,
+      body: [{ note_id: noteId, end_fuel: 60, submitted_at: '2026-11-21T00:00:00Z' }],
+    },
+  });
+  try {
+    const token = await login(envFor(3), mock.calls);
+    const response = await worker.fetch(makeRequest('/api/cars/fuel-levels', {
+      car_ids: [carId, unusedCarId],
+    }, token), envFor(3));
+    const result = await response.json();
+    assert.equal(response.status, 200);
+    assert.deepEqual(result.data, { [carId]: 60, [unusedCarId]: null });
+
+    const invalidResponse = await worker.fetch(makeRequest('/api/cars/fuel-levels', {
+      car_ids: ['not-a-uuid'],
+    }, token), envFor(3));
+    assert.equal(invalidResponse.status, 400);
+    assert.equal(mock.calls.filter((call) => call.url.pathname === '/rest/v1/rental_records').length, 1);
+  } finally {
+    mock.restore();
   }
 });
 

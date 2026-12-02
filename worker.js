@@ -195,6 +195,91 @@ function buildPostgrestUrl(env, table, body) {
   return url;
 }
 
+async function getCarFuelLevels(request, env) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return { status: 400, error: 'Invalid JSON body.' };
+  }
+
+  const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  if (!Array.isArray(body?.car_ids) || body.car_ids.length > 100
+    || body.car_ids.some((id) => typeof id !== 'string' || !uuidPattern.test(id))) {
+    return { status: 400, error: 'Daftar ID mobil tidak valid.' };
+  }
+  const carIds = [...new Set(body.car_ids)];
+  if (!carIds.length) return { status: 200, data: {} };
+
+  const baseUrl = env.SUPABASE_URL.replace(/\/$/, '');
+  const fetchRows = async (table, params) => {
+    const url = new URL(`${baseUrl}/rest/v1/${table}`);
+    for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+    const response = await fetch(url, { headers: serviceHeaders(env) });
+    const rows = await response.json().catch(() => null);
+    if (!response.ok || !Array.isArray(rows)) throw new Error(`Fuel history query failed for ${table}.`);
+    return rows;
+  };
+  const carIdFilter = `in.(${carIds.join(',')})`;
+  const [rentals, investigations] = await Promise.all([
+    fetchRows('rental_records', {
+      select: 'id,car_id',
+      car_id: carIdFilter,
+      status: 'in.(approved,active,overdue,completed,returned)',
+    }),
+    fetchRows('daily_notes', {
+      select: 'id,car_id,status,end_fuel,return_confirmed_at,created_at',
+      car_id: carIdFilter,
+      status: 'in.(active,completed)',
+    }),
+  ]);
+  const rentalIds = rentals.map((rental) => rental.id);
+  const investigationIds = investigations.map((note) => note.id);
+  const [rentalItineraries, investigationItineraries] = await Promise.all([
+    rentalIds.length
+      ? fetchRows('rental_return_itineraries', {
+        select: 'rental_id,end_fuel,submitted_at',
+        rental_id: `in.(${rentalIds.join(',')})`,
+        submitted_at: 'not.is.null',
+      })
+      : [],
+    investigationIds.length
+      ? fetchRows('daily_note_return_itineraries', {
+        select: 'note_id,end_fuel,submitted_at',
+        note_id: `in.(${investigationIds.join(',')})`,
+        submitted_at: 'not.is.null',
+      })
+      : [],
+  ]);
+
+  const levels = Object.fromEntries(carIds.map((id) => [id, null]));
+  const timestamps = new Map();
+  const considerFuel = (carId, fuel, submittedAt) => {
+    if (typeof carId !== 'string' || !Object.prototype.hasOwnProperty.call(levels, carId)
+      || !Number.isInteger(fuel) || fuel < 0 || fuel > 100) return;
+    const timestamp = Date.parse(submittedAt);
+    if (!Number.isFinite(timestamp) || timestamp <= (timestamps.get(carId) ?? -Infinity)) return;
+    levels[carId] = fuel;
+    timestamps.set(carId, timestamp);
+  };
+  const carByRentalId = new Map(rentals.map((rental) => [rental.id, rental.car_id]));
+  const carByInvestigationId = new Map(investigations.map((note) => [note.id, note.car_id]));
+  const notesWithItinerary = new Set(investigationItineraries.map((itinerary) => itinerary.note_id));
+  for (const itinerary of rentalItineraries) {
+    considerFuel(carByRentalId.get(itinerary.rental_id), itinerary.end_fuel, itinerary.submitted_at);
+  }
+  for (const itinerary of investigationItineraries) {
+    considerFuel(carByInvestigationId.get(itinerary.note_id), itinerary.end_fuel, itinerary.submitted_at);
+  }
+  for (const note of investigations) {
+    if (note.status === 'completed' && !notesWithItinerary.has(note.id)) {
+      considerFuel(note.car_id, note.end_fuel, note.return_confirmed_at ?? note.created_at);
+    }
+  }
+
+  return { status: 200, data: levels };
+}
+
 async function getDashboard(env, request) {
   const requestUrl = new URL(request.url);
   const startDate = /^\d{4}-\d{2}-\d{2}$/.test(requestUrl.searchParams.get('start') ?? '') ? requestUrl.searchParams.get('start') : null;
@@ -572,6 +657,104 @@ async function login(request, env) {
   const expiresAt = Math.floor(Date.now() / 1000) + 8 * 60 * 60;
   const token = await signToken({ sub: user.id, exp: expiresAt }, env.APP_JWT_SECRET);
   return { status: 200, data: { user, token, expiresAt: expiresAt * 1000 } };
+}
+
+const PASSWORD_RESET_REQUEST_MESSAGE = 'Jika username terdaftar dan email profil valid, kode reset akan dikirim ke email tersebut. Periksa folder spam; jika belum masuk, tunggu satu menit sebelum mencoba lagi.';
+
+function isValidPasswordResetUsername(username) {
+  return typeof username === 'string' && /^[A-Za-z0-9._-]{3,30}$/.test(username.trim());
+}
+
+function generatePasswordResetCode() {
+  const value = crypto.getRandomValues(new Uint32Array(1))[0] % 1000000;
+  return String(value).padStart(6, '0');
+}
+
+async function requestPasswordReset(request, env) {
+  if (['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'AUTH_IP_LIMITER', 'AUTH_USERNAME_LIMITER', 'PASSWORD_RESET_AUTOMATION_URL'].some((name) => !env[name])) {
+    return { status: 503, error: 'Layanan reset password belum dikonfigurasi.' };
+  }
+
+  const ipLimit = await env.AUTH_IP_LIMITER.limit({ key: `password-reset:${request.headers.get('CF-Connecting-IP') || 'unknown'}` });
+  if (!ipLimit.success) return { status: 429, error: 'Terlalu banyak permintaan. Silakan coba lagi nanti.' };
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return { status: 400, error: 'Invalid JSON body.' };
+  }
+  const username = typeof body?.username === 'string' ? body.username.trim() : '';
+  if (!isValidPasswordResetUsername(username)) return { status: 400, error: 'Username tidak valid.' };
+
+  const usernameLimit = await env.AUTH_USERNAME_LIMITER.limit({ key: `password-reset:${username.toLowerCase()}` });
+  if (!usernameLimit.success) return { status: 200, data: { message: PASSWORD_RESET_REQUEST_MESSAGE } };
+
+  const code = generatePasswordResetCode();
+  const response = await fetch(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/rpc/issue_password_reset`, {
+    method: 'POST',
+    headers: serviceHeaders(env, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ _username: username, _code: code }),
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !Array.isArray(result)) throw new Error('Password reset challenge could not be issued.');
+
+  const recipient = result[0];
+  if (recipient && typeof recipient.email === 'string') {
+    try {
+      const emailResponse = await fetch(env.PASSWORD_RESET_AUTOMATION_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: recipient.email,
+          recipient_name: typeof recipient.recipient_name === 'string' ? recipient.recipient_name : '',
+          code,
+          expires_in_minutes: 10,
+        }),
+      });
+      if (!emailResponse.ok) console.error('Password reset email delivery failed with status:', emailResponse.status);
+    } catch {
+      console.error('Password reset email delivery failed.');
+    }
+  }
+
+  return { status: 200, data: { message: PASSWORD_RESET_REQUEST_MESSAGE } };
+}
+
+async function completePasswordReset(request, env) {
+  if (['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'AUTH_IP_LIMITER', 'AUTH_USERNAME_LIMITER'].some((name) => !env[name])) {
+    return { status: 503, error: 'Layanan reset password belum dikonfigurasi.' };
+  }
+
+  const ipLimit = await env.AUTH_IP_LIMITER.limit({ key: `password-reset:${request.headers.get('CF-Connecting-IP') || 'unknown'}` });
+  if (!ipLimit.success) return { status: 429, error: 'Terlalu banyak percobaan. Silakan coba lagi nanti.' };
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return { status: 400, error: 'Invalid JSON body.' };
+  }
+  const username = typeof body?.username === 'string' ? body.username.trim() : '';
+  const code = typeof body?.code === 'string' ? body.code.trim() : '';
+  const newPassword = typeof body?.new_password === 'string' ? body.new_password : '';
+  if (!isValidPasswordResetUsername(username) || !/^\d{6}$/.test(code)
+    || newPassword.length < 8 || newPassword.length > 128) {
+    return { status: 400, error: 'Username, kode, atau password baru tidak valid.' };
+  }
+
+  const usernameLimit = await env.AUTH_USERNAME_LIMITER.limit({ key: `password-reset:${username.toLowerCase()}` });
+  if (!usernameLimit.success) return { status: 429, error: 'Terlalu banyak percobaan. Silakan coba lagi nanti.' };
+
+  const response = await fetch(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/rpc/complete_password_reset`, {
+    method: 'POST',
+    headers: serviceHeaders(env, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ _username: username, _code: code, _new_password: newPassword }),
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok) throw new Error('Password reset could not be completed.');
+  if (result !== true) return { status: 400, error: 'Kode tidak valid atau sudah kedaluwarsa.' };
+  return { status: 200, data: { success: true } };
 }
 
 async function register(request, env) {
@@ -1840,6 +2023,8 @@ export default {
     const routes = new Set([
       '/api/auth/login',
       '/api/auth/register',
+      '/api/auth/password-reset/request',
+      '/api/auth/password-reset/complete',
       '/api/auth/accept-agreement',
       '/api/dashboard',
       '/api/auth/complete-profile',
@@ -1849,6 +2034,7 @@ export default {
       '/api/data/update',
       '/api/data/delete',
       '/api/approvals/counts',
+      '/api/cars/fuel-levels',
       '/api/rentals/create-cycle',
       '/api/rentals/confirm-return',
       '/api/rentals/return-itinerary',
@@ -1903,6 +2089,26 @@ export default {
       } catch (error) {
         console.error('Authentication failed:', error);
         return Response.json({ error: 'Authentication service failed.' }, { status: 503, headers });
+      }
+    }
+
+    if (url.pathname === '/api/auth/password-reset/request') {
+      try {
+        const result = await requestPasswordReset(request, env);
+        return Response.json(result.status >= 400 ? { error: result.error } : { data: result.data }, { status: result.status, headers });
+      } catch {
+        console.error('Password reset request failed.');
+        return Response.json({ error: 'Permintaan reset password tidak dapat diproses saat ini.' }, { status: 503, headers });
+      }
+    }
+
+    if (url.pathname === '/api/auth/password-reset/complete') {
+      try {
+        const result = await completePasswordReset(request, env);
+        return Response.json(result.status >= 400 ? { error: result.error } : { data: result.data }, { status: result.status, headers });
+      } catch {
+        console.error('Password reset completion failed.');
+        return Response.json({ error: 'Reset password tidak dapat diproses saat ini.' }, { status: 503, headers });
       }
     }
 
@@ -1976,6 +2182,16 @@ export default {
       } catch (error) {
         console.error('Profile update failed:', error);
         return Response.json({ error: 'Profile update failed.' }, { status: 503, headers });
+      }
+    }
+
+    if (url.pathname === '/api/cars/fuel-levels') {
+      try {
+        const result = await getCarFuelLevels(request, env);
+        return Response.json(result.status >= 400 ? { error: result.error } : { data: result.data }, { status: result.status, headers });
+      } catch (error) {
+        console.error('Car fuel levels could not be loaded:', error);
+        return Response.json({ error: 'Fuel kendaraan tidak dapat dimuat saat ini.' }, { status: 503, headers });
       }
     }
 

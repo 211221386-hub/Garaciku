@@ -9,6 +9,7 @@ type Props = {
   disabled?: boolean;
   statusLabel?: string;
   statusDetail?: string | null;
+  fuelLevel?: number | null;
 };
 
 function getStatusStyle(statusLabel?: string) {
@@ -21,7 +22,7 @@ function getStatusStyle(statusLabel?: string) {
   return styles.readyBadge;
 }
 
-export function CarCard({ car, onPress, disabled = false, statusLabel, statusDetail }: Props) {
+export function CarCard({ car, onPress, disabled = false, statusLabel, statusDetail, fuelLevel }: Props) {
   return (
     <TouchableOpacity onPress={onPress} style={[styles.card, disabled && styles.disabledCard]} activeOpacity={0.9} disabled={disabled}>
       <View style={styles.imageWrap}>
@@ -36,17 +37,24 @@ export function CarCard({ car, onPress, disabled = false, statusLabel, statusDet
         <Text style={[styles.subtitle, disabled && styles.disabledText]} numberOfLines={1}>
           {[car.brand, car.model, car.year].filter(Boolean).join(' ') || 'Tidak ada detail'}
         </Text>
-        {car.plate_number ? (
+        {car.plate_number || statusLabel || fuelLevel !== undefined ? (
           <>
             <View style={styles.plateRow}>
-              <View style={[styles.plate, disabled && styles.disabledPlate]}>
-                <Text style={[styles.plateText, disabled && styles.disabledText]}>{car.plate_number}</Text>
-              </View>
+              {car.plate_number ? (
+                <View style={[styles.plate, disabled && styles.disabledPlate]}>
+                  <Text style={[styles.plateText, disabled && styles.disabledText]}>{car.plate_number}</Text>
+                </View>
+              ) : null}
               {statusLabel ? (
                 <View style={styles.statusGroup}>
                   <View style={[styles.statusBadge, getStatusStyle(statusLabel)]}>
                     <Text style={styles.statusText}>{statusLabel}</Text>
                   </View>
+                  {fuelLevel !== undefined ? (
+                    <View style={styles.fuelBadge}>
+                      <Text style={styles.fuelText}>{fuelLevel === null ? 'Fuel: -' : `Fuel: ${fuelLevel}%`}</Text>
+                    </View>
+                  ) : null}
                 </View>
               ) : null}
             </View>
@@ -82,7 +90,9 @@ const styles = StyleSheet.create({
   favorite: { position: 'absolute', right: 8, top: 8, width: 28, height: 28, borderRadius: Radius.pill, backgroundColor: 'rgba(255,255,255,0.9)', alignItems: 'center', justifyContent: 'center' },
   favoriteText: { fontSize: 20, color: Colors.textSecondary, lineHeight: 22 },
   statusBadge: { borderRadius: Radius.sm, paddingHorizontal: 7, paddingVertical: 2, alignItems: 'center' },
-  statusGroup: { flexShrink: 1, gap: 1 },
+  statusGroup: { flexDirection: 'row', alignItems: 'center', flexShrink: 1, gap: Spacing.xs },
+  fuelBadge: { backgroundColor: '#ECFDF3', borderRadius: Radius.sm, paddingHorizontal: 7, paddingVertical: 2, borderWidth: 1, borderColor: '#BBF7D0' },
+  fuelText: { fontSize: Typography.xs, fontFamily: Typography.fontSemiBold, color: Colors.secondary, textAlign: 'center' },
   bookedBadge: { backgroundColor: 'rgba(45, 55, 60, 0.88)' },
   readyBadge: { backgroundColor: 'rgba(22, 163, 74, 0.9)' },
   maintenanceBadge: { backgroundColor: 'rgba(107, 114, 128, 0.95)' },

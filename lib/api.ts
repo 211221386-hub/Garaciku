@@ -140,6 +140,27 @@ class ApiClient {
 
   users = {
     getAll: () => unwrap<AppUser[]>(supabase.from('users').select('id, username, full_name, email, phone, role, is_active, created_at').order('created_at', { ascending: false })),
+    requestPasswordReset: async (username: string): Promise<string> => {
+      const response = await fetch(workerApiUrl('/api/auth/password-reset/request'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username }),
+      });
+      const result = await response.json().catch(() => null) as { data?: { message?: string }; error?: string } | null;
+      if (!response.ok) throw new Error(result?.error ?? `Worker mengembalikan status ${response.status}.`);
+      if (typeof result?.data?.message !== 'string') throw new Error('Respons permintaan reset password tidak valid.');
+      return result.data.message;
+    },
+    completePasswordReset: async (username: string, code: string, newPassword: string): Promise<void> => {
+      const response = await fetch(workerApiUrl('/api/auth/password-reset/complete'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, code, new_password: newPassword }),
+      });
+      const result = await response.json().catch(() => null) as { data?: { success?: boolean }; error?: string } | null;
+      if (!response.ok) throw new Error(result?.error ?? `Worker mengembalikan status ${response.status}.`);
+      if (result?.data?.success !== true) throw new Error('Reset password tidak berhasil diselesaikan.');
+    },
     login: async (username: string, password: string): Promise<LoginResult | null> => {
       const response = await fetch(workerApiUrl('/api/auth/login'), {
         method: 'POST',
@@ -210,6 +231,23 @@ class ApiClient {
       return [3, 4].includes(getSession()?.user.role ?? 0)
         ? cars.filter((car) => car.operational_status !== 'inactive')
         : cars;
+    },
+    getFuelLevels: async (carIds: string[]): Promise<Record<string, number | null>> => {
+      const session = getSession();
+      if (!session?.token) throw new Error('Sesi login tidak valid. Silakan login ulang.');
+      const response = await fetch(workerApiUrl('/api/cars/fuel-levels'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.token}` },
+        body: JSON.stringify({ car_ids: carIds }),
+      });
+      const result = await response.json().catch(() => null) as { data?: Record<string, number | null>; error?: string } | null;
+      if (!response.ok || !result?.data || typeof result.data !== 'object' || Array.isArray(result.data)) {
+        throw new Error(result?.error ?? `Worker mengembalikan status ${response.status}.`);
+      }
+      if (Object.values(result.data).some((fuel) => fuel !== null && (!Number.isInteger(fuel) || fuel < 0 || fuel > 100))) {
+        throw new Error('Worker mengembalikan data fuel mobil yang tidak valid.');
+      }
+      return result.data;
     },
     getById: (id: string) => unwrap<Car>(supabase.from('cars').select('*').eq('id', id).single()),
     create: (data: Record<string, unknown>) => {
