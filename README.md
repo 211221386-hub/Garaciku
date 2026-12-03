@@ -64,6 +64,8 @@ Fitur lupa password memerlukan migration `20261202090000_self_service_password_r
 
 Filter ketersediaan mobil memerlukan migration `20261202170000_check_unit_availability_by_time.sql` sebelum Worker dan aplikasi terbaru di-deploy. Tanggal default adalah hari ini dan statusnya mencerminkan kondisi saat ini; jadwal berikutnya ditampilkan terpisah. Untuk tanggal lain, pilih jam mulai dan selesai untuk mengecek bentrok; jika jam belum dipilih, status mencakup seluruh hari dan jam booking ditampilkan. Unit baru bebas setelah pengembalian dikonfirmasi Admin. Pengecekan saat pengajuan memakai rentang tanggal dan jam yang sama di aplikasi dan database.
 
+Jika submit Transportation gagal dengan error `operator does not exist: text = uuid`, jalankan migration `20261203140000_fix_rental_cycle_user_id_type.sql`. Migration ini memperbaiki pengecekan siklus aktif yang membandingkan `rental_records.user_id` (text) dengan ID user (uuid).
+
 Migrasi awal menyertakan akun demo. Jangan memakai akun atau password demo untuk deployment produksi; siapkan kredensial produksi yang unik dan verifikasi login sebelum membuka aplikasi ke pengguna.
 
 ### Bulk Onboarding User

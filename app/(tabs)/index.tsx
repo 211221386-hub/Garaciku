@@ -1,7 +1,7 @@
 import { useState, useCallback, useMemo } from 'react';
-import { Alert, View, Text, StyleSheet, FlatList, TouchableOpacity, RefreshControl } from 'react-native';
+import { Alert, View, Text, StyleSheet, FlatList, TouchableOpacity, RefreshControl, useWindowDimensions } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
-import { Car as CarIcon, Plus, RefreshCw, Search, X } from 'lucide-react-native';
+import { Car as CarIcon, ChevronDown, ChevronUp, Plus, RefreshCw, Search, X } from 'lucide-react-native';
 import { apiClient } from '@/lib/api';
 import { Colors, Spacing, Typography, Radius } from '@/lib/theme';
 import type { Car, CarStatusInfo } from '@/lib/types';
@@ -49,8 +49,12 @@ export default function CarsScreen() {
   const [carFuelLevels, setCarFuelLevels] = useState<Record<string, number | null>>({});
   const [filterDraft, setFilterDraft] = useState(createDefaultAvailabilityFilter);
   const [appliedFilter, setAppliedFilter] = useState(createDefaultAvailabilityFilter);
+  const [mobileFilterExpanded, setMobileFilterExpanded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const { width } = useWindowDimensions();
+  const isCompactScreen = width < 600;
+  const filterExpanded = !isCompactScreen || mobileFilterExpanded;
   const isRestrictedRole = ![1, 2].includes(getSession()?.user.role ?? 4);
   const { date: selectedDate, startTime, endTime } = filterDraft;
   const isToday = selectedDate === getTodayWibDate();
@@ -60,6 +64,11 @@ export default function CarsScreen() {
   const availabilityRangeValid = availabilityRange !== null && isValidAvailabilityRange(availabilityRange);
   const draftRange = useMemo(() => getFilterRange(filterDraft), [filterDraft]);
   const draftRangeValid = draftRange !== null && isValidAvailabilityRange(draftRange);
+  const appliedFilterSummary = appliedIsToday
+    ? 'Hari ini · kondisi saat ini'
+    : !appliedFilter.startTime && !appliedFilter.endTime
+      ? `${formatDate(appliedFilter.date)} · jadwal sepanjang hari`
+      : `${formatDate(appliedFilter.date)} · ${appliedFilter.startTime}–${appliedFilter.endTime} WIB`;
 
   const fetchCars = useCallback(async () => {
     try {
@@ -129,6 +138,7 @@ export default function CarsScreen() {
   const applyAvailabilityFilter = () => {
     if (!draftRangeValid) return;
     const nextFilter = { ...filterDraft };
+    setMobileFilterExpanded(false);
     if (areFiltersEqual(nextFilter, appliedFilter)) {
       setRefreshing(true);
       fetchCars();
@@ -139,6 +149,7 @@ export default function CarsScreen() {
   const clearAvailabilityFilter = () => {
     const clearedFilter = createDefaultAvailabilityFilter();
     setFilterDraft(clearedFilter);
+    setMobileFilterExpanded(false);
     if (areFiltersEqual(clearedFilter, appliedFilter)) {
       setRefreshing(true);
       fetchCars();
@@ -165,60 +176,94 @@ export default function CarsScreen() {
       </View>
 
       <View style={styles.availabilityFilter}>
-        <Text style={styles.filterTitle}>Cari ketersediaan unit</Text>
-        <DateField
-          label="Tanggal pengecekan"
-          value={selectedDate}
-          onChange={updateAvailabilityDate}
-          minimumDate={new Date()}
-        />
-        {!isToday ? (
-          <View style={styles.timeRange}>
-            <View style={styles.timeField}>
-              <TimeField
-                label="Jam mulai (opsional, WIB)"
-                value={startTime}
-                onChange={(value) => setFilterDraft((current) => ({ ...current, startTime: value }))}
-              />
-            </View>
-            <View style={styles.timeField}>
-              <TimeField
-                label="Jam selesai (opsional, WIB)"
-                value={endTime}
-                onChange={(value) => setFilterDraft((current) => ({ ...current, endTime: value }))}
-              />
-            </View>
-          </View>
-        ) : null}
-        <Text style={styles.filterHint}>
-          {isToday
-            ? 'Status menunjukkan kondisi unit saat ini. Jadwal pemakaian berikutnya ditampilkan terpisah.'
-            : !startTime && !endTime
-              ? `Pilih rentang jam untuk mengecek ketersediaan pada ${formatDate(selectedDate)}. Jadwal booking hari itu akan ditampilkan selama jam belum dipilih.`
-              : !draftRangeValid
-                ? 'Isi kedua jam dan pastikan jam selesai setelah jam mulai.'
-                : `Menampilkan ketersediaan ${formatDate(selectedDate)} pukul ${startTime}–${endTime} WIB.`}
-        </Text>
-        <Text style={styles.filterActionHint}>Tekan Cari untuk menerapkan pilihan.</Text>
-        <View style={styles.filterActions}>
+        {isCompactScreen && !filterExpanded ? (
           <TouchableOpacity
-            style={[styles.searchButton, (!draftRangeValid || loading || refreshing) && styles.disabledFilterButton]}
-            onPress={applyAvailabilityFilter}
-            disabled={!draftRangeValid || loading || refreshing}
-            activeOpacity={0.85}
+            style={styles.collapsedFilterHeader}
+            onPress={() => setMobileFilterExpanded(true)}
+            activeOpacity={0.75}
+            accessibilityRole="button"
+            accessibilityLabel={`Ubah filter ketersediaan. ${appliedFilterSummary}`}
           >
-            <Search size={18} color={Colors.white} strokeWidth={2.2} />
-            <Text style={styles.searchButtonText}>Cari</Text>
+            <View style={styles.collapsedFilterText}>
+              <Text style={[styles.filterTitle, styles.filterHeaderTitle]}>Ketersediaan unit</Text>
+              <Text style={styles.appliedFilterSummary} numberOfLines={1}>{appliedFilterSummary}</Text>
+            </View>
+            <View style={styles.expandFilterAction}>
+              <Text style={styles.expandFilterText}>Ubah filter</Text>
+              <ChevronDown size={18} color={Colors.primary} strokeWidth={2.2} />
+            </View>
           </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.clearButton}
-            onPress={clearAvailabilityFilter}
-            activeOpacity={0.85}
-          >
-            <X size={18} color={Colors.primary} strokeWidth={2.2} />
-            <Text style={styles.clearButtonText}>Bersihkan filter</Text>
-          </TouchableOpacity>
-        </View>
+        ) : (
+          <>
+            <View style={styles.expandedFilterHeader}>
+              <Text style={[styles.filterTitle, styles.filterHeaderTitle]}>Cari ketersediaan unit</Text>
+              {isCompactScreen ? (
+                <TouchableOpacity
+                  style={styles.collapseFilterAction}
+                  onPress={() => setMobileFilterExpanded(false)}
+                  activeOpacity={0.75}
+                  accessibilityRole="button"
+                  accessibilityLabel="Tutup filter"
+                >
+                  <ChevronUp size={20} color={Colors.primary} strokeWidth={2.2} />
+                </TouchableOpacity>
+              ) : null}
+            </View>
+            <DateField
+              label="Tanggal pengecekan"
+              value={selectedDate}
+              onChange={updateAvailabilityDate}
+              minimumDate={new Date()}
+            />
+            {!isToday ? (
+              <View style={styles.timeRange}>
+                <View style={styles.timeField}>
+                  <TimeField
+                    label="Jam mulai (opsional, WIB)"
+                    value={startTime}
+                    onChange={(value) => setFilterDraft((current) => ({ ...current, startTime: value }))}
+                  />
+                </View>
+                <View style={styles.timeField}>
+                  <TimeField
+                    label="Jam selesai (opsional, WIB)"
+                    value={endTime}
+                    onChange={(value) => setFilterDraft((current) => ({ ...current, endTime: value }))}
+                  />
+                </View>
+              </View>
+            ) : null}
+            <Text style={styles.filterHint}>
+              {isToday
+                ? 'Status menunjukkan kondisi unit saat ini. Jadwal pemakaian berikutnya ditampilkan terpisah.'
+                : !startTime && !endTime
+                  ? `Pilih rentang jam untuk mengecek ketersediaan pada ${formatDate(selectedDate)}. Jadwal booking hari itu akan ditampilkan selama jam belum dipilih.`
+                  : !draftRangeValid
+                    ? 'Isi kedua jam dan pastikan jam selesai setelah jam mulai.'
+                    : `Menampilkan ketersediaan ${formatDate(selectedDate)} pukul ${startTime}–${endTime} WIB.`}
+            </Text>
+            <Text style={styles.filterActionHint}>Tekan Cari untuk menerapkan pilihan.</Text>
+            <View style={styles.filterActions}>
+              <TouchableOpacity
+                style={[styles.searchButton, (!draftRangeValid || loading || refreshing) && styles.disabledFilterButton]}
+                onPress={applyAvailabilityFilter}
+                disabled={!draftRangeValid || loading || refreshing}
+                activeOpacity={0.85}
+              >
+                <Search size={18} color={Colors.white} strokeWidth={2.2} />
+                <Text style={styles.searchButtonText}>Cari</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.clearButton}
+                onPress={clearAvailabilityFilter}
+                activeOpacity={0.85}
+              >
+                <X size={18} color={Colors.primary} strokeWidth={2.2} />
+                <Text style={styles.clearButtonText}>Bersihkan filter</Text>
+              </TouchableOpacity>
+            </View>
+          </>
+        )}
       </View>
 
       <FlatList
@@ -300,7 +345,15 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.borderLight,
   },
+  collapsedFilterHeader: { minHeight: 50, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.sm },
+  collapsedFilterText: { flex: 1 },
+  appliedFilterSummary: { marginTop: 2, fontSize: Typography.sm, fontFamily: Typography.fontRegular, color: Colors.textSecondary },
+  expandFilterAction: { flexDirection: 'row', alignItems: 'center', gap: Spacing.xs },
+  expandFilterText: { color: Colors.primary, fontSize: Typography.sm, fontFamily: Typography.fontSemiBold },
+  expandedFilterHeader: { minHeight: 30, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  collapseFilterAction: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
   filterTitle: { fontSize: Typography.base, fontFamily: Typography.fontSemiBold, color: Colors.textPrimary, marginBottom: Spacing.sm },
+  filterHeaderTitle: { marginBottom: 0 },
   timeRange: { flexDirection: 'row', gap: Spacing.sm },
   timeField: { flex: 1 },
   filterHint: { fontSize: Typography.xs, fontFamily: Typography.fontRegular, color: Colors.textSecondary, marginBottom: Spacing.xs },
