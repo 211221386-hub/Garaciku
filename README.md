@@ -62,6 +62,8 @@ Alasan penolakan Transportation dan Investigation memerlukan migration `20261201
 
 Fitur lupa password memerlukan migration `20261202090000_self_service_password_reset.sql` sebelum Worker dan aplikasi terbaru di-deploy. Pengguna meminta kode OTP yang dikirim ke email profil melalui Power Automate; kode berlaku 10 menit dan maksimal lima percobaan. Respons permintaan dibuat sama untuk username terdaftar maupun tidak agar tidak membocorkan keberadaan akun.
 
+Filter ketersediaan mobil memerlukan migration `20261202170000_check_unit_availability_by_time.sql` sebelum Worker dan aplikasi terbaru di-deploy. Tanggal default adalah hari ini dan statusnya mencerminkan kondisi saat ini; jadwal berikutnya ditampilkan terpisah. Untuk tanggal lain, pilih jam mulai dan selesai untuk mengecek bentrok; jika jam belum dipilih, status mencakup seluruh hari dan jam booking ditampilkan. Unit baru bebas setelah pengembalian dikonfirmasi Admin. Pengecekan saat pengajuan memakai rentang tanggal dan jam yang sama di aplikasi dan database.
+
 Migrasi awal menyertakan akun demo. Jangan memakai akun atau password demo untuk deployment produksi; siapkan kredensial produksi yang unik dan verifikasi login sebelum membuka aplikasi ke pengguna.
 
 ### Bulk Onboarding User

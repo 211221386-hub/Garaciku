@@ -4,7 +4,7 @@ import { router, useFocusEffect } from 'expo-router';
 import { KeyRound, Plus, ChevronRight, ChevronDown } from 'lucide-react-native';
 import { apiClient } from '@/lib/api';
 import { Colors, Spacing, Typography, Radius } from '@/lib/theme';
-import { dateRangesOverlap, formatDate, formatCurrency } from '@/lib/format';
+import { formatDate, formatCurrency } from '@/lib/format';
 import { Sheet } from '@/components/Sheet';
 import { Field } from '@/components/Field';
 import { DateField } from '@/components/DateField';
@@ -15,6 +15,7 @@ import type { Car, RentalStatus } from '@/lib/types';
 import type { UnitAvailability } from '@/lib/api';
 import { getSession } from '@/lib/auth';
 import { notifyOverdueRentals } from '@/lib/notifications';
+import { isValidAvailabilityRange, isVehicleUseOverlapping, type AvailabilityRange } from '@/lib/vehicle-availability';
 
 type RecordKind = 'rental' | 'duplicate';
 
@@ -37,14 +38,13 @@ type RentalWithCar = {
 
 type RentalAvailability = UnitAvailability;
 
-const blockingStatuses = ['pending', 'active', 'approved', 'overdue', 'pending_approval', 'scheduled', 'tax_due'];
+const blockingStatuses = ['pending', 'active', 'approved', 'overdue', 'pending_approval', 'scheduled', 'in_progress', 'tax_due'];
 
-function hasRentalConflict(reservations: RentalAvailability[], carId: string, startDate: string, endDate: string) {
+function hasRentalConflict(reservations: RentalAvailability[], carId: string, range: AvailabilityRange) {
   return reservations.some((reservation) =>
     reservation.car_id === carId
     && (['under_maintenance', 'inactive'].includes(reservation.status)
-      || (blockingStatuses.includes(reservation.status)
-        && dateRangesOverlap(startDate, endDate, reservation.start_date, reservation.end_date ?? '9999-12-31')))
+      || (blockingStatuses.includes(reservation.status) && isVehicleUseOverlapping(reservation, range)))
   );
 }
 
@@ -128,13 +128,24 @@ export default function RentalScreen() {
     && rentalContact.phone.replace(/\D/g, '').length >= 7
   );
   const hasOpenCycle = !isAdmin && rentals.some((rental) => ['pending', 'approved', 'active', 'overdue'].includes(rental.status));
-  const rentalRangeValid = Boolean(form.start_date && form.end_date && form.end_date >= form.start_date);
-  const duplicateRangeValid = Boolean(duplicateForm.start_date && duplicateForm.end_date && duplicateForm.end_date >= duplicateForm.start_date);
+  const rentalAvailabilityRange: AvailabilityRange = {
+    start_date: form.start_date,
+    start_time: form.start_time,
+    end_date: form.end_date,
+    end_time: form.end_time,
+  };
+  const duplicateAvailabilityRange: AvailabilityRange = {
+    start_date: duplicateForm.start_date,
+    start_time: duplicateForm.start_time,
+    end_date: duplicateForm.end_date,
+    end_time: duplicateForm.end_time,
+  };
+  const rentalRangeValid = isValidAvailabilityRange(rentalAvailabilityRange);
+  const duplicateRangeValid = isValidAvailabilityRange(duplicateAvailabilityRange);
   const selectedRangeValid = recordKind === 'rental' ? rentalRangeValid : duplicateRangeValid;
-  const rangeStart = recordKind === 'rental' ? form.start_date : duplicateForm.start_date;
-  const rangeEnd = recordKind === 'rental' ? form.end_date : duplicateForm.end_date;
+  const selectedAvailabilityRange = recordKind === 'rental' ? rentalAvailabilityRange : duplicateAvailabilityRange;
   const availableCars = selectedRangeValid
-    ? cars.filter((car) => !hasRentalConflict(availabilityRentals, car.id, rangeStart, rangeEnd))
+    ? cars.filter((car) => !hasRentalConflict(availabilityRentals, car.id, selectedAvailabilityRange))
     : [];
   const selectedCarAvailable = recordKind === 'rental'
     ? selectedCarIds.length > 0 && selectedCarIds.every((carId) => availableCars.some((car) => car.id === carId))
@@ -182,8 +193,8 @@ export default function RentalScreen() {
       setSaving(true);
       try {
         const latestReservations = await apiClient.rentals.getAvailability();
-        if (hasRentalConflict(latestReservations, form.car_id, duplicateForm.start_date, duplicateForm.end_date)) {
-          throw new Error('Unit tidak tersedia pada rentang tanggal tersebut karena ada jadwal aktif atau sedang dalam perawatan.');
+        if (hasRentalConflict(latestReservations, form.car_id, duplicateAvailabilityRange)) {
+          throw new Error('Unit tidak tersedia pada rentang tanggal dan jam tersebut karena ada jadwal aktif atau sedang dalam perawatan.');
         }
         const { notificationError } = await apiClient.notes.create({
           car_id: form.car_id,
@@ -302,7 +313,7 @@ export default function RentalScreen() {
           </TouchableOpacity>
         </View>
 
-        {!selectedRangeValid ? <Text style={styles.availabilityMessage}>Pilih tanggal mulai dan selesai terlebih dahulu untuk melihat unit yang tersedia.</Text> : null}
+        {!selectedRangeValid ?         <Text style={styles.availabilityMessage}>Pilih tanggal dan jam mulai serta selesai terlebih dahulu untuk melihat unit yang tersedia.</Text> : null}
 
         {recordKind === 'rental' ? (
           <>
@@ -331,7 +342,7 @@ export default function RentalScreen() {
                     }
                   }} style={[styles.carChip, selected && styles.carChipActive]}><Text style={[styles.carChipText, selected && styles.carChipTextActive]}>{car.name}</Text></TouchableOpacity>;
                 })}
-                {availableCars.length === 0 ? <Text style={styles.availabilityMessage}>Tidak ada unit tersedia untuk rentang tanggal ini.</Text> : null}
+                {availableCars.length === 0 ? <Text style={styles.availabilityMessage}>Tidak ada unit tersedia untuk rentang tanggal dan jam ini.</Text> : null}
               </View>
             )}
           </>

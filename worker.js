@@ -372,8 +372,12 @@ async function proxyQuery(env, user, body) {
     const filters = validateFilters(table, body.filters ?? []);
     if (!filters) throw new Error('Invalid query filters.');
     const requestedSelection = body.select?.replace(/\s/g, '');
-    const isAvailabilityQuery = requestedSelection === 'car_id,status' || requestedSelection === 'car_id,status,start_date,end_date';
-    const isCarStatusQuery = requestedSelection === 'car_id,status,renter_name,end_date,end_time';
+    const isDateTimeAvailabilityQuery = requestedSelection === 'car_id,status,start_date,start_time,end_date,end_time';
+    const isAvailabilityQuery = requestedSelection === 'car_id,status'
+      || requestedSelection === 'car_id,status,start_date,end_date'
+      || isDateTimeAvailabilityQuery;
+    const isCarStatusQuery = requestedSelection === 'car_id,status,renter_name,start_date,start_time,end_date,end_time'
+      || requestedSelection === 'car_id,status,renter_name,end_date,end_time';
     const isDateAvailabilityQuery = requestedSelection === 'car_id,status,start_date,end_date';
     query = {
       ...body,
@@ -383,8 +387,16 @@ async function proxyQuery(env, user, body) {
           ? [{ column: 'status', operator: 'in', value: ['pending', 'active', 'approved', 'overdue'] }]
           : [{ column: 'user_id', operator: 'eq', value: user.id }]),
       ],
-      ...(isAvailabilityQuery ? { select: isDateAvailabilityQuery ? 'car_id,status,start_date,end_date' : 'car_id,status' } : {}),
-      ...(isCarStatusQuery ? { select: 'car_id,status,end_date,end_time' } : {}),
+      ...(isAvailabilityQuery ? {
+        select: isDateTimeAvailabilityQuery
+          ? 'car_id,status,start_date,start_time,end_date,end_time'
+          : isDateAvailabilityQuery ? 'car_id,status,start_date,end_date' : 'car_id,status',
+      } : {}),
+      ...(isCarStatusQuery ? {
+        select: requestedSelection === 'car_id,status,renter_name,start_date,start_time,end_date,end_time'
+          ? 'car_id,status,start_date,start_time,end_date,end_time'
+          : 'car_id,status,end_date,end_time',
+      } : {}),
     };
   }
   if (table === 'daily_notes' && [3, 4].includes(user.role)) {
@@ -400,7 +412,7 @@ async function proxyQuery(env, user, body) {
         ...body,
         filters: [
           ...filters.filter((filter) => filter.column === 'car_id'),
-          { column: 'status', operator: 'eq', value: 'active' },
+          { column: 'status', operator: 'in', value: ['pending_approval', 'active'] },
         ],
         select: 'car_id,status,start_date,start_time,end_date,end_time',
       };

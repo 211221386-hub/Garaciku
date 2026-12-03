@@ -9,6 +9,7 @@ type Props = {
   disabled?: boolean;
   statusLabel?: string;
   statusDetail?: string | null;
+  scheduleDetail?: string | null;
   fuelLevel?: number | null;
 };
 
@@ -22,7 +23,7 @@ function getStatusStyle(statusLabel?: string) {
   return styles.readyBadge;
 }
 
-export function CarCard({ car, onPress, disabled = false, statusLabel, statusDetail, fuelLevel }: Props) {
+export function CarCard({ car, onPress, disabled = false, statusLabel, statusDetail, scheduleDetail, fuelLevel }: Props) {
   return (
     <TouchableOpacity onPress={onPress} style={[styles.card, disabled && styles.disabledCard]} activeOpacity={0.9} disabled={disabled}>
       <View style={styles.imageWrap}>
@@ -60,6 +61,9 @@ export function CarCard({ car, onPress, disabled = false, statusLabel, statusDet
             </View>
             {statusLabel === 'Delay' && statusDetail ? (
               <Text style={styles.statusDetail} numberOfLines={1}>{statusDetail}</Text>
+            ) : null}
+            {scheduleDetail ? (
+              <Text style={styles.scheduleDetail} numberOfLines={2}>{scheduleDetail}</Text>
             ) : null}
           </>
         ) : null}
@@ -101,6 +105,7 @@ const styles = StyleSheet.create({
   inactiveBadge: { backgroundColor: 'rgba(75, 85, 99, 0.95)' },
   statusText: { fontSize: Typography.xs, fontFamily: Typography.fontSemiBold, color: Colors.white, textAlign: 'center' },
   statusDetail: { width: '100%', alignSelf: 'center', marginTop: Spacing.xs, fontSize: Typography.xs, fontFamily: Typography.fontMedium, color: Colors.textSecondary, textAlign: 'center' },
+  scheduleDetail: { marginTop: Spacing.xs, fontSize: Typography.xs, fontFamily: Typography.fontMedium, color: Colors.textSecondary },
   plateRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.xs },
   info: { padding: Spacing.sm },
   name: {

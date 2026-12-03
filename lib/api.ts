@@ -1,7 +1,8 @@
 import { supabase, workerApiUrl } from '@/lib/supabase';
-import type { AppUser, Car, CarDisplayStatus, DailyNote, DailyNoteReturnItineraryDetails, CompletenessItem, Damage, RentalRecord, RentalReturnItineraryDetails, RentalStatus, ServiceRecord, VehicleInspection, VehicleInspectionItem, VehicleInspectionPhoto } from '@/lib/types';
+import type { AppUser, Car, CarStatusInfo, DailyNote, DailyNoteReturnItineraryDetails, CompletenessItem, Damage, RentalRecord, RentalReturnItineraryDetails, RentalStatus, ServiceRecord, VehicleInspection, VehicleInspectionItem, VehicleInspectionPhoto } from '@/lib/types';
 import { addDaysToISO, getRentalStatus, todayISO } from '@/lib/format';
 import { getSession } from '@/lib/auth';
+import { isVehicleUseOverlapping, type AvailabilityRange, type ScheduledVehicleUse } from '@/lib/vehicle-availability';
 
 export type LoginResult = {
   user: AppUser;
@@ -28,8 +29,31 @@ export type UnitAvailability = {
   car_id: string;
   status: string;
   start_date: string;
+  start_time?: string | null;
   end_date: string | null;
+  end_time?: string | null;
 };
+
+type CarStatusOptions = {
+  showBookingTimes?: boolean;
+  showNextSchedule?: boolean;
+};
+
+function formatVehicleUseSchedule(use: ScheduledVehicleUse): string {
+  const startDate = use.start_date;
+  const startTime = use.start_time?.slice(0, 5) ?? '00:00';
+  if (!use.end_date) return `${startDate} ${startTime}–belum diketahui`;
+  const endTime = use.end_time?.slice(0, 5) ?? '23:59';
+  const end = use.end_date === startDate
+    ? endTime
+    : `${use.end_date} ${endTime}`;
+  return `${startDate} ${startTime}–${end}`;
+}
+
+function getVehicleUseStartTimestamp(use: ScheduledVehicleUse): number {
+  const time = use.start_time?.slice(0, 8) ?? '00:00:00';
+  return Date.parse(`${use.start_date}T${time.length === 5 ? `${time}:00` : time}+07:00`);
+}
 
 export type ApprovalCounts = {
   transportation: number;
@@ -284,7 +308,7 @@ class ApiClient {
         operational_status: operationalStatus,
       }).eq('id', id).select().single());
     },
-    getStatuses: async (carIds: string[]) => {
+    getStatuses: async (carIds: string[], availabilityRange: AvailabilityRange, options: CarStatusOptions = {}) => {
       if (!carIds.length) return { statuses: {}, warning: null };
       let cars: Pick<Car, 'id' | 'operational_status' | 'annual_tax_due_date' | 'plate_tax_due_date'>[];
       let taxDatesAvailable = true;
@@ -315,8 +339,8 @@ class ApiClient {
         }
       }
 
-      const rentals = await unwrap<Pick<RentalRecord, 'car_id' | 'status' | 'renter_name' | 'end_date' | 'end_time'>[]>(
-        supabase.from('rental_records').select('car_id,status,renter_name,end_date,end_time').in('status', ['active', 'approved', 'overdue']).in('car_id', carIds)
+      const rentals = await unwrap<Pick<RentalRecord, 'car_id' | 'status' | 'renter_name' | 'start_date' | 'start_time' | 'end_date' | 'end_time'>[]>(
+        supabase.from('rental_records').select('car_id,status,renter_name,start_date,start_time,end_date,end_time').in('status', ['pending', 'active', 'approved', 'overdue']).in('car_id', carIds)
       );
       const session = getSession();
       const isRestrictedRole = [3, 4].includes(session?.user.role ?? 0);
@@ -324,7 +348,7 @@ class ApiClient {
         ? 'car_id,status,start_date,start_time,end_date,end_time'
         : 'car_id,created_name,status,start_date,start_time,end_date,end_time';
       const investigations = await unwrap<(Pick<DailyNote, 'car_id' | 'status' | 'start_date' | 'start_time' | 'end_date' | 'end_time'> & { created_name?: string })[]>(
-        supabase.from('daily_notes').select(investigationSelection).eq('status', 'active').in('car_id', carIds)
+        supabase.from('daily_notes').select(investigationSelection).in('status', ['pending_approval', 'active']).in('car_id', carIds)
       );
       const [ownRentals, ownInvestigations] = isRestrictedRole
         ? await Promise.all([
@@ -340,14 +364,14 @@ class ApiClient {
       for (const note of [...investigations, ...ownInvestigations]) {
         if (note.status === 'active' && note.created_name) investigationNames.set(note.car_id, note.created_name);
       }
-      let services: Pick<ServiceRecord, 'car_id' | 'next_service_date' | 'reminder_enabled' | 'status' | 'is_recurring'>[] = [];
+      let services: Pick<ServiceRecord, 'car_id' | 'service_date' | 'next_service_date' | 'reminder_enabled' | 'status' | 'is_recurring'>[] = [];
       let serviceDetailsAvailable = true;
       try {
         const restrictedRole = [3, 4].includes(getSession()?.user.role ?? 0);
         services = await unwrap(
           restrictedRole
             ? supabase.from('service_records').select('car_id,status,service_date').in('status', ['scheduled', 'in_progress']).in('car_id', carIds)
-            : supabase.from('service_records').select('car_id,next_service_date,reminder_enabled,status,is_recurring').in('status', ['scheduled', 'in_progress']).in('car_id', carIds)
+            : supabase.from('service_records').select('car_id,service_date,next_service_date,reminder_enabled,status,is_recurring').in('status', ['scheduled', 'in_progress']).in('car_id', carIds)
         );
       } catch (error) {
         serviceDetailsAvailable = false;
@@ -368,7 +392,8 @@ class ApiClient {
         }
       }
       const today = todayISO();
-      const result: Record<string, { status: CarDisplayStatus; renter_name: string | null }> = {};
+      const result: Record<string, CarStatusInfo> = {};
+      const now = Date.now();
 
       for (const car of cars) {
         const taxDueDates = [car.annual_tax_due_date, car.plate_tax_due_date].filter((date): date is string => date !== null);
@@ -380,44 +405,88 @@ class ApiClient {
             renter_name: rental.renter_name ?? null,
             status: getRentalStatus(rental.status, rental.end_date, rental.end_time),
           }));
-        const delayedRental = carRentals.find((rental) => rental.status === 'overdue');
-        const bookedRental = carRentals.find((rental) => rental.status === 'active' || rental.status === 'approved');
+        const overlappingRentals = carRentals.filter((rental) => isVehicleUseOverlapping({
+          ...rental,
+          status: rental.status,
+        }, availabilityRange));
+        const delayedRental = overlappingRentals.find((rental) => rental.status === 'overdue');
+        const bookedRental = overlappingRentals.find((rental) => rental.status === 'pending' || rental.status === 'active' || rental.status === 'approved');
         const carInvestigations = investigations.filter((note) => note.car_id === car.id)
           .map((note) => ({
             ...note,
-            status: getRentalStatus('active', note.end_date, note.end_time),
+            status: note.status === 'active' ? getRentalStatus('active', note.end_date, note.end_time) : note.status,
           }));
-        const delayedInvestigation = carInvestigations.find((note) => note.status === 'overdue');
-        const bookedInvestigation = carInvestigations.find((note) => note.status === 'active');
+        const overlappingInvestigations = carInvestigations.filter((note) => isVehicleUseOverlapping({
+          ...note,
+          status: note.status === 'overdue' ? 'overdue' : note.status,
+        }, availabilityRange));
+        const delayedInvestigation = overlappingInvestigations.find((note) => note.status === 'overdue');
+        const bookedInvestigation = overlappingInvestigations.find((note) => note.status === 'active' || note.status === 'pending_approval');
         const serviceInProgress = services.some((service) => service.car_id === car.id && service.status === 'in_progress');
+        const scheduledServiceOverlap = services.some((service) => service.car_id === car.id
+          && service.status === 'scheduled'
+          && isVehicleUseOverlapping({
+            car_id: car.id,
+            status: 'scheduled',
+            start_date: service.service_date,
+            end_date: service.service_date,
+          }, availabilityRange));
         const hasServiceDue = services.some((service) => service.car_id === car.id
           && service.status === 'scheduled'
           && service.reminder_enabled
           && service.next_service_date !== null
           && today >= addDaysToISO(service.next_service_date, service.is_recurring ? -7 : -2));
+        const scheduledUses: (ScheduledVehicleUse & { label: string })[] = [
+          ...carRentals.map((rental) => ({ ...rental, label: 'Transportation' })),
+          ...carInvestigations.map((note) => ({ ...note, label: 'Investigation' })),
+          ...services.filter((service) => service.car_id === car.id).map((service) => ({
+            car_id: car.id,
+            status: service.status,
+            start_date: service.service_date,
+            end_date: service.service_date,
+            label: 'Service',
+          })),
+        ];
+        const daySchedules = options.showBookingTimes
+          ? scheduledUses
+            .filter((use) => isVehicleUseOverlapping(use, availabilityRange, now))
+            .sort((first, second) => getVehicleUseStartTimestamp(first) - getVehicleUseStartTimestamp(second))
+            .map((use) => `${use.label} ${formatVehicleUseSchedule(use)}`)
+          : [];
+        const nextSchedule = options.showNextSchedule
+          ? scheduledUses
+            .filter((use) => getVehicleUseStartTimestamp(use) > now)
+            .sort((first, second) => getVehicleUseStartTimestamp(first) - getVehicleUseStartTimestamp(second))
+            .map((use) => `Jadwal berikutnya: ${use.label} ${formatVehicleUseSchedule(use)} WIB`)[0] ?? null
+          : null;
+        const scheduleDetail = daySchedules.length
+          ? `Jadwal: ${daySchedules.join(' · ')}`
+          : nextSchedule;
 
         if (car.operational_status === 'inactive') {
-          result[car.id] = { status: 'Inactive', renter_name: null };
+          result[car.id] = { status: 'Inactive', renter_name: null, schedule_detail: scheduleDetail };
         } else if (car.operational_status === 'under_maintenance') {
-          result[car.id] = { status: 'Under Maintenance', renter_name: null };
+          result[car.id] = { status: 'Under Maintenance', renter_name: null, schedule_detail: scheduleDetail };
         } else if (serviceInProgress) {
-          result[car.id] = { status: 'Under Maintenance', renter_name: null };
+          result[car.id] = { status: 'Under Maintenance', renter_name: null, schedule_detail: scheduleDetail };
+        } else if (scheduledServiceOverlap) {
+          result[car.id] = { status: 'Under Maintenance', renter_name: null, schedule_detail: scheduleDetail };
         } else if (taxUnderMaintenance) {
-          result[car.id] = { status: 'Under Maintenance', renter_name: null };
+          result[car.id] = { status: 'Under Maintenance', renter_name: null, schedule_detail: scheduleDetail };
         } else if (taxReminderDue) {
-          result[car.id] = { status: 'Time to Service', renter_name: null };
+          result[car.id] = { status: 'Time to Service', renter_name: null, schedule_detail: scheduleDetail };
         } else if (delayedRental) {
-          result[car.id] = { status: 'Delay', renter_name: rentalNames.get(car.id) ?? null };
+          result[car.id] = { status: 'Delay', renter_name: rentalNames.get(car.id) ?? null, schedule_detail: scheduleDetail };
         } else if (delayedInvestigation) {
-          result[car.id] = { status: 'Delay', renter_name: investigationNames.get(car.id) ?? null };
+          result[car.id] = { status: 'Delay', renter_name: investigationNames.get(car.id) ?? null, schedule_detail: scheduleDetail };
         } else if (bookedRental) {
-          result[car.id] = { status: 'Booked', renter_name: rentalNames.get(car.id) ?? null };
+          result[car.id] = { status: 'Booked', renter_name: rentalNames.get(car.id) ?? null, schedule_detail: scheduleDetail };
         } else if (bookedInvestigation) {
-          result[car.id] = { status: 'Booked', renter_name: investigationNames.get(car.id) ?? null };
+          result[car.id] = { status: 'Booked', renter_name: investigationNames.get(car.id) ?? null, schedule_detail: scheduleDetail };
         } else if (hasServiceDue) {
-          result[car.id] = { status: 'Time to Service', renter_name: null };
+          result[car.id] = { status: 'Time to Service', renter_name: null, schedule_detail: scheduleDetail };
         } else {
-          result[car.id] = { status: 'Ready', renter_name: null };
+          result[car.id] = { status: 'Ready', renter_name: null, schedule_detail: scheduleDetail };
         }
       }
       return {
@@ -446,11 +515,11 @@ class ApiClient {
     },
     getAvailability: async (): Promise<UnitAvailability[]> => {
       const [rentals, notes, services, cars] = await Promise.all([
-        unwrap<Pick<RentalRecord, 'car_id' | 'status' | 'start_date' | 'end_date'>[]>(
-          supabase.from('rental_records').select('car_id,status,start_date,end_date').in('status', ['pending', 'active', 'approved', 'overdue'])
+        unwrap<Pick<RentalRecord, 'car_id' | 'status' | 'start_date' | 'start_time' | 'end_date' | 'end_time'>[]>(
+          supabase.from('rental_records').select('car_id,status,start_date,start_time,end_date,end_time').in('status', ['pending', 'active', 'approved', 'overdue'])
         ),
-        unwrap<Pick<DailyNote, 'car_id' | 'status' | 'start_date' | 'end_date'>[]>(
-          supabase.from('daily_notes').select('car_id,status,start_date,end_date').in('status', ['pending_approval', 'active'])
+        unwrap<Pick<DailyNote, 'car_id' | 'status' | 'start_date' | 'start_time' | 'end_date' | 'end_time'>[]>(
+          supabase.from('daily_notes').select('car_id,status,start_date,start_time,end_date,end_time').in('status', ['pending_approval', 'active'])
         ),
         unwrap<Pick<ServiceRecord, 'car_id' | 'status' | 'service_date'>[]>(
           supabase.from('service_records').select('car_id,status,service_date').in('status', ['scheduled', 'in_progress'])

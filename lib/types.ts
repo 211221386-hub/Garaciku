@@ -36,6 +36,7 @@ export type CarDisplayStatus = 'Ready' | 'Booked' | 'Under Maintenance' | 'Time 
 export type CarStatusInfo = {
   status: CarDisplayStatus;
   renter_name: string | null;
+  schedule_detail: string | null;
 };
 
 export type DailyNote = {

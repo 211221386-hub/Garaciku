@@ -611,6 +611,36 @@ test('rental availability queries expose dates without other users rental detail
   }
 });
 
+test('time-aware status queries expose booking times without renter details', async () => {
+  const mock = mockFetch(3);
+  try {
+    const token = await login(envFor(3), mock.calls);
+    const rentalResponse = await worker.fetch(makeRequest('/api/data/query', {
+      table: 'rental_records',
+      select: 'car_id,status,renter_name,start_date,start_time,end_date,end_time',
+      filters: [{ column: 'status', operator: 'in', value: ['active'] }],
+      single: false,
+    }, token), envFor(3));
+    const rentalQuery = mock.calls.find((call) => call.url.pathname === '/rest/v1/rental_records');
+    assert.equal(rentalResponse.status, 200);
+    assert.equal(rentalQuery.url.searchParams.get('select'), 'car_id,status,start_date,start_time,end_date,end_time');
+    assert.equal(rentalQuery.url.searchParams.get('status'), 'in.("pending","active","approved","overdue")');
+
+    const investigationResponse = await worker.fetch(makeRequest('/api/data/query', {
+      table: 'daily_notes',
+      select: 'car_id,status,start_date,start_time,end_date,end_time',
+      filters: [{ column: 'status', operator: 'in', value: ['active'] }],
+      single: false,
+    }, token), envFor(3));
+    const investigationQuery = mock.calls.find((call) => call.url.pathname === '/rest/v1/daily_notes');
+    assert.equal(investigationResponse.status, 200);
+    assert.equal(investigationQuery.url.searchParams.get('select'), 'car_id,status,start_date,start_time,end_date,end_time');
+    assert.equal(investigationQuery.url.searchParams.get('status'), 'in.("pending_approval","active")');
+  } finally {
+    mock.restore();
+  }
+});
+
 test('car status queries include rentals from other users for roles 3 and 4', async () => {
   for (const role of [3, 4]) {
     const mock = mockFetch(role, [{ car_id: 'zenix-id', status: 'approved', end_date: '2026-11-28', end_time: '17:00' }]);
@@ -675,7 +705,7 @@ test('car fuel levels use the latest submitted Transportation or Investigation r
   }
 });
 
-test('Investigation status queries expose only active schedule data to roles 3 and 4', async () => {
+test('Investigation status queries expose pending and active schedule data to roles 3 and 4', async () => {
   for (const role of [3, 4]) {
     const mock = mockFetch(role, [{
       car_id: 'car-1',
@@ -699,7 +729,7 @@ test('Investigation status queries expose only active schedule data to roles 3 a
       const query = mock.calls.find((call) => call.url.pathname === '/rest/v1/daily_notes');
       assert.equal(response.status, 200);
       assert.equal(query.url.searchParams.get('select'), 'car_id,status,start_date,start_time,end_date,end_time');
-      assert.equal(query.url.searchParams.get('status'), 'eq.active');
+      assert.equal(query.url.searchParams.get('status'), 'in.("pending_approval","active")');
       assert.equal(query.url.searchParams.has('created_by'), false);
       assert.equal(query.url.searchParams.has('created_name'), false);
     } finally {
@@ -1545,6 +1575,10 @@ test('rental cycle creation uses the authenticated role and user for the selecte
     assert.equal(parameters._renter_name, profile.full_name);
     assert.equal(parameters._renter_email, 'test@example.com');
     assert.equal(parameters._renter_phone, '08123456789');
+    assert.equal(parameters._start_date, '2026-10-22');
+    assert.equal(parameters._start_time, '09:00');
+    assert.equal(parameters._end_date, '2026-10-24');
+    assert.equal(parameters._end_time, '17:00');
   } finally {
     mock.restore();
   }
