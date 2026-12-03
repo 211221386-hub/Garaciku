@@ -55,6 +55,14 @@ function getVehicleUseStartTimestamp(use: ScheduledVehicleUse): number {
   return Date.parse(`${use.start_date}T${time.length === 5 ? `${time}:00` : time}+07:00`);
 }
 
+function sameVehicleSchedule(first: ScheduledVehicleUse, second: ScheduledVehicleUse): boolean {
+  return first.car_id === second.car_id
+    && first.start_date === second.start_date
+    && first.start_time?.slice(0, 5) === second.start_time?.slice(0, 5)
+    && first.end_date === second.end_date
+    && first.end_time?.slice(0, 5) === second.end_time?.slice(0, 5);
+}
+
 export type ApprovalCounts = {
   transportation: number;
   investigation: number;
@@ -356,14 +364,14 @@ class ApiClient {
           this.notes.getAll(),
         ])
         : [[], []];
-      const rentalNames = new Map<string, string>();
-      for (const rental of [...rentals, ...ownRentals]) {
-        if (rental.renter_name) rentalNames.set(rental.car_id, rental.renter_name);
-      }
-      const investigationNames = new Map<string, string>();
-      for (const note of [...investigations, ...ownInvestigations]) {
-        if (note.status === 'active' && note.created_name) investigationNames.set(note.car_id, note.created_name);
-      }
+      const getRentalName = (rental: ScheduledVehicleUse & { renter_name?: string | null }) =>
+        rental.renter_name
+        ?? ownRentals.find((ownRental) => sameVehicleSchedule(rental, ownRental))?.renter_name
+        ?? null;
+      const getInvestigationName = (note: ScheduledVehicleUse & { created_name?: string }) =>
+        note.created_name
+        ?? ownInvestigations.find((ownNote) => sameVehicleSchedule(note, ownNote))?.created_name
+        ?? null;
       let services: Pick<ServiceRecord, 'car_id' | 'service_date' | 'next_service_date' | 'reminder_enabled' | 'status' | 'is_recurring'>[] = [];
       let serviceDetailsAvailable = true;
       try {
@@ -476,13 +484,13 @@ class ApiClient {
         } else if (taxReminderDue) {
           result[car.id] = { status: 'Time to Service', renter_name: null, schedule_detail: scheduleDetail };
         } else if (delayedRental) {
-          result[car.id] = { status: 'Delay', renter_name: rentalNames.get(car.id) ?? null, schedule_detail: scheduleDetail };
+          result[car.id] = { status: 'Delay', renter_name: getRentalName(delayedRental), schedule_detail: scheduleDetail };
         } else if (delayedInvestigation) {
-          result[car.id] = { status: 'Delay', renter_name: investigationNames.get(car.id) ?? null, schedule_detail: scheduleDetail };
+          result[car.id] = { status: 'Delay', renter_name: getInvestigationName(delayedInvestigation), schedule_detail: scheduleDetail };
         } else if (bookedRental) {
-          result[car.id] = { status: 'Booked', renter_name: rentalNames.get(car.id) ?? null, schedule_detail: scheduleDetail };
+          result[car.id] = { status: 'Booked', renter_name: getRentalName(bookedRental), schedule_detail: scheduleDetail };
         } else if (bookedInvestigation) {
-          result[car.id] = { status: 'Booked', renter_name: investigationNames.get(car.id) ?? null, schedule_detail: scheduleDetail };
+          result[car.id] = { status: 'Booked', renter_name: getInvestigationName(bookedInvestigation), schedule_detail: scheduleDetail };
         } else if (hasServiceDue) {
           result[car.id] = { status: 'Time to Service', renter_name: null, schedule_detail: scheduleDetail };
         } else {

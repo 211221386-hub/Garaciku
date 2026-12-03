@@ -1,7 +1,7 @@
 import { useState, useCallback, useMemo } from 'react';
 import { Alert, View, Text, StyleSheet, FlatList, TouchableOpacity, RefreshControl } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
-import { Car as CarIcon, Plus, RefreshCw } from 'lucide-react-native';
+import { Car as CarIcon, Plus, RefreshCw, Search, X } from 'lucide-react-native';
 import { apiClient } from '@/lib/api';
 import { Colors, Spacing, Typography, Radius } from '@/lib/theme';
 import type { Car, CarStatusInfo } from '@/lib/types';
@@ -20,25 +20,46 @@ import {
   type AvailabilityRange,
 } from '@/lib/vehicle-availability';
 
+type AvailabilityFilter = {
+  date: string;
+  startTime: string;
+  endTime: string;
+};
+
+function createDefaultAvailabilityFilter(): AvailabilityFilter {
+  return { date: getTodayWibDate(), startTime: '', endTime: '' };
+}
+
+function getFilterRange(filter: AvailabilityFilter): AvailabilityRange | null {
+  if (filter.date === getTodayWibDate()) return getCurrentAvailabilityRange();
+  if (!filter.startTime && !filter.endTime) return getFullDayAvailabilityRange(filter.date);
+  if (!filter.startTime || !filter.endTime) return null;
+  return getTimedAvailabilityRange(filter.date, filter.startTime, filter.endTime);
+}
+
+function areFiltersEqual(first: AvailabilityFilter, second: AvailabilityFilter): boolean {
+  return first.date === second.date
+    && first.startTime === second.startTime
+    && first.endTime === second.endTime;
+}
+
 export default function CarsScreen() {
   const [cars, setCars] = useState<Car[]>([]);
   const [carStatuses, setCarStatuses] = useState<Record<string, CarStatusInfo>>({});
   const [carFuelLevels, setCarFuelLevels] = useState<Record<string, number | null>>({});
-  const [selectedDate, setSelectedDate] = useState(getTodayWibDate);
-  const [startTime, setStartTime] = useState('');
-  const [endTime, setEndTime] = useState('');
+  const [filterDraft, setFilterDraft] = useState(createDefaultAvailabilityFilter);
+  const [appliedFilter, setAppliedFilter] = useState(createDefaultAvailabilityFilter);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const isRestrictedRole = ![1, 2].includes(getSession()?.user.role ?? 4);
+  const { date: selectedDate, startTime, endTime } = filterDraft;
   const isToday = selectedDate === getTodayWibDate();
-  const showBookingTimes = !isToday && !startTime && !endTime;
-  const availabilityRange = useMemo<AvailabilityRange | null>(() => {
-    if (isToday) return getCurrentAvailabilityRange();
-    if (!startTime && !endTime) return getFullDayAvailabilityRange(selectedDate);
-    if (!startTime || !endTime) return null;
-    return getTimedAvailabilityRange(selectedDate, startTime, endTime);
-  }, [endTime, isToday, selectedDate, startTime]);
+  const appliedIsToday = appliedFilter.date === getTodayWibDate();
+  const showBookingTimes = !appliedIsToday && !appliedFilter.startTime && !appliedFilter.endTime;
+  const availabilityRange = useMemo(() => getFilterRange(appliedFilter), [appliedFilter]);
   const availabilityRangeValid = availabilityRange !== null && isValidAvailabilityRange(availabilityRange);
+  const draftRange = useMemo(() => getFilterRange(filterDraft), [filterDraft]);
+  const draftRangeValid = draftRange !== null && isValidAvailabilityRange(draftRange);
 
   const fetchCars = useCallback(async () => {
     try {
@@ -64,10 +85,10 @@ export default function CarsScreen() {
       }
 
       try {
-        const statusRange = isToday ? getCurrentAvailabilityRange() : availabilityRange;
+        const statusRange = appliedIsToday ? getCurrentAvailabilityRange() : availabilityRange;
         const statusResult = await apiClient.cars.getStatuses(data.map((car) => car.id), statusRange, {
           showBookingTimes,
-          showNextSchedule: isToday,
+          showNextSchedule: appliedIsToday,
         });
         setCarStatuses(statusResult.statuses);
         if (statusResult.warning) Alert.alert('Status mobil belum lengkap', statusResult.warning);
@@ -90,7 +111,7 @@ export default function CarsScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [availabilityRange, availabilityRangeValid, isToday, showBookingTimes]);
+  }, [appliedIsToday, availabilityRange, availabilityRangeValid, showBookingTimes]);
 
   useFocusEffect(
     useCallback(() => {
@@ -103,9 +124,27 @@ export default function CarsScreen() {
     fetchCars();
   };
   const updateAvailabilityDate = (date: string) => {
-    setSelectedDate(date);
-    setStartTime('');
-    setEndTime('');
+    setFilterDraft({ date, startTime: '', endTime: '' });
+  };
+  const applyAvailabilityFilter = () => {
+    if (!draftRangeValid) return;
+    const nextFilter = { ...filterDraft };
+    if (areFiltersEqual(nextFilter, appliedFilter)) {
+      setRefreshing(true);
+      fetchCars();
+    } else {
+      setAppliedFilter(nextFilter);
+    }
+  };
+  const clearAvailabilityFilter = () => {
+    const clearedFilter = createDefaultAvailabilityFilter();
+    setFilterDraft(clearedFilter);
+    if (areFiltersEqual(clearedFilter, appliedFilter)) {
+      setRefreshing(true);
+      fetchCars();
+    } else {
+      setAppliedFilter(clearedFilter);
+    }
   };
   const carRows = Array.from({ length: Math.ceil(cars.length / 2) }, (_, index) =>
     cars.slice(index * 2, index * 2 + 2)
@@ -136,10 +175,18 @@ export default function CarsScreen() {
         {!isToday ? (
           <View style={styles.timeRange}>
             <View style={styles.timeField}>
-              <TimeField label="Jam mulai (opsional, WIB)" value={startTime} onChange={setStartTime} />
+              <TimeField
+                label="Jam mulai (opsional, WIB)"
+                value={startTime}
+                onChange={(value) => setFilterDraft((current) => ({ ...current, startTime: value }))}
+              />
             </View>
             <View style={styles.timeField}>
-              <TimeField label="Jam selesai (opsional, WIB)" value={endTime} onChange={setEndTime} />
+              <TimeField
+                label="Jam selesai (opsional, WIB)"
+                value={endTime}
+                onChange={(value) => setFilterDraft((current) => ({ ...current, endTime: value }))}
+              />
             </View>
           </View>
         ) : null}
@@ -148,10 +195,30 @@ export default function CarsScreen() {
             ? 'Status menunjukkan kondisi unit saat ini. Jadwal pemakaian berikutnya ditampilkan terpisah.'
             : !startTime && !endTime
               ? `Pilih rentang jam untuk mengecek ketersediaan pada ${formatDate(selectedDate)}. Jadwal booking hari itu akan ditampilkan selama jam belum dipilih.`
-              : !availabilityRangeValid
+              : !draftRangeValid
                 ? 'Isi kedua jam dan pastikan jam selesai setelah jam mulai.'
                 : `Menampilkan ketersediaan ${formatDate(selectedDate)} pukul ${startTime}–${endTime} WIB.`}
         </Text>
+        <Text style={styles.filterActionHint}>Tekan Cari untuk menerapkan pilihan.</Text>
+        <View style={styles.filterActions}>
+          <TouchableOpacity
+            style={[styles.searchButton, (!draftRangeValid || loading || refreshing) && styles.disabledFilterButton]}
+            onPress={applyAvailabilityFilter}
+            disabled={!draftRangeValid || loading || refreshing}
+            activeOpacity={0.85}
+          >
+            <Search size={18} color={Colors.white} strokeWidth={2.2} />
+            <Text style={styles.searchButtonText}>Cari</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.clearButton}
+            onPress={clearAvailabilityFilter}
+            activeOpacity={0.85}
+          >
+            <X size={18} color={Colors.primary} strokeWidth={2.2} />
+            <Text style={styles.clearButtonText}>Bersihkan filter</Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
       <FlatList
@@ -237,6 +304,13 @@ const styles = StyleSheet.create({
   timeRange: { flexDirection: 'row', gap: Spacing.sm },
   timeField: { flex: 1 },
   filterHint: { fontSize: Typography.xs, fontFamily: Typography.fontRegular, color: Colors.textSecondary, marginBottom: Spacing.xs },
+  filterActionHint: { fontSize: Typography.xs, fontFamily: Typography.fontMedium, color: Colors.primary, marginBottom: Spacing.xs },
+  filterActions: { flexDirection: 'row', gap: Spacing.sm, marginTop: Spacing.xs },
+  searchButton: { flex: 1, minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: Spacing.xs, borderRadius: Radius.md, backgroundColor: Colors.primary },
+  searchButtonText: { color: Colors.white, fontSize: Typography.sm, fontFamily: Typography.fontSemiBold },
+  disabledFilterButton: { opacity: 0.5 },
+  clearButton: { flex: 1, minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: Spacing.xs, borderRadius: Radius.md, backgroundColor: Colors.surfaceAlt },
+  clearButtonText: { color: Colors.primary, fontSize: Typography.sm, fontFamily: Typography.fontSemiBold },
   greeting: {
     fontSize: Typography.sm,
     fontFamily: Typography.fontMedium,
