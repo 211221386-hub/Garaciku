@@ -2022,3 +2022,119 @@ test('role 2 cannot delete damages through the Worker', async () => {
     mock.restore();
   }
 });
+
+function mockScheduledReminderFetch({ rentalRows, itineraryRows = [], reminderRows = [], claimResult = true }) {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (input, options = {}) => {
+    const url = new URL(input);
+    calls.push({ url, options });
+    if (url.pathname === '/rest/v1/rental_records') return Response.json(rentalRows);
+    if (url.pathname === '/rest/v1/rental_return_itineraries') return Response.json(itineraryRows);
+    if (url.pathname === '/rest/v1/users') {
+      return Response.json([{ id: 'user-1', email: 'account@example.com', full_name: 'Rental User', is_active: true }]);
+    }
+    if (url.pathname === '/rest/v1/cars') {
+      return Response.json([{ id: 'car-1', name: 'Toyota Veloz', plate_number: 'B 2107 URL' }]);
+    }
+    if (url.pathname === '/rest/v1/rental_delay_reminders') return Response.json(reminderRows);
+    if (url.pathname === '/rest/v1/rpc/claim_rental_delay_reminder') return Response.json(claimResult);
+    if (url.pathname === '/rest/v1/rpc/complete_rental_delay_reminder') return Response.json(true);
+    if (url.href === 'https://delay-reminder.example.test/hook') return new Response(null, { status: 202 });
+    throw new Error(`Unexpected scheduled reminder fetch ${url.href}`);
+  };
+  return { calls, restore: () => { globalThis.fetch = originalFetch; } };
+}
+
+function reminderRental(overrides = {}) {
+  return {
+    id: 'rental-1',
+    car_id: 'car-1',
+    user_id: 'user-1',
+    renter_name: 'Rental User',
+    end_date: '2026-12-03',
+    end_time: '07:00:00',
+    status: 'approved',
+    return_confirmed_at: null,
+    ...overrides,
+  };
+}
+
+function scheduledReminderEnv() {
+  return { ...envFor(), RENTAL_DELAY_AUTOMATION_URL: 'https://delay-reminder.example.test/hook' };
+}
+
+test('rental delay reminder sends immediately once the rental end time passes', async () => {
+  const mock = mockScheduledReminderFetch({ rentalRows: [reminderRental()] });
+  try {
+    await worker.scheduled({ scheduledTime: Date.UTC(2026, 11, 3, 0, 1) }, scheduledReminderEnv());
+    const webhook = mock.calls.find((call) => call.url.href === 'https://delay-reminder.example.test/hook');
+    assert.ok(webhook);
+    const payload = JSON.parse(webhook.options.body);
+    assert.equal(payload.email, 'account@example.com');
+    assert.equal(payload.recipient_name, 'Rental User');
+    assert.equal(payload.rental_id, 'rental-1');
+    assert.equal(payload.action_url, `${origin}/approval`);
+    assert.equal(payload.reminder_date, '2026-12-03');
+    assert.equal(mock.calls.some((call) => call.url.pathname === '/rest/v1/rpc/claim_rental_delay_reminder'), true);
+    assert.equal(mock.calls.some((call) => call.url.pathname === '/rest/v1/rpc/complete_rental_delay_reminder'), true);
+  } finally {
+    mock.restore();
+  }
+});
+
+test('rental delay reminders stop once a final itinerary has been submitted', async () => {
+  const mock = mockScheduledReminderFetch({
+    rentalRows: [reminderRental()],
+    itineraryRows: [{ rental_id: 'rental-1' }],
+  });
+  try {
+    await worker.scheduled({ scheduledTime: Date.UTC(2026, 11, 3, 3) }, scheduledReminderEnv());
+    assert.equal(mock.calls.some((call) => call.url.href === 'https://delay-reminder.example.test/hook'), false);
+    assert.equal(mock.calls.some((call) => call.url.pathname === '/rest/v1/users'), false);
+  } finally {
+    mock.restore();
+  }
+});
+
+test('rental delay reminder is sent at most once per rental per Jakarta date', async () => {
+  const mock = mockScheduledReminderFetch({
+    rentalRows: [reminderRental()],
+    reminderRows: [{ rental_id: 'rental-1', last_sent_date: '2026-12-03', status: 'sent' }],
+  });
+  try {
+    await worker.scheduled({ scheduledTime: Date.UTC(2026, 11, 3, 10) }, scheduledReminderEnv());
+    assert.equal(mock.calls.some((call) => call.url.href === 'https://delay-reminder.example.test/hook'), false);
+  } finally {
+    mock.restore();
+  }
+});
+
+test('rental delay follow-up waits until 10am WIB on a weekday', async () => {
+  const reminderRows = [{ rental_id: 'rental-1', last_sent_date: '2026-12-02', status: 'sent' }];
+  const beforeTen = mockScheduledReminderFetch({ rentalRows: [reminderRental()], reminderRows });
+  try {
+    await worker.scheduled({ scheduledTime: Date.UTC(2026, 11, 3, 2, 59) }, scheduledReminderEnv());
+    assert.equal(beforeTen.calls.some((call) => call.url.href === 'https://delay-reminder.example.test/hook'), false);
+  } finally {
+    beforeTen.restore();
+  }
+
+  const atTen = mockScheduledReminderFetch({ rentalRows: [reminderRental()], reminderRows });
+  try {
+    await worker.scheduled({ scheduledTime: Date.UTC(2026, 11, 3, 3) }, scheduledReminderEnv());
+    assert.equal(atTen.calls.some((call) => call.url.href === 'https://delay-reminder.example.test/hook'), true);
+  } finally {
+    atTen.restore();
+  }
+});
+
+test('rental delay reminders do not run on weekends in Jakarta time', async () => {
+  const mock = mockScheduledReminderFetch({ rentalRows: [reminderRental()] });
+  try {
+    await worker.scheduled({ scheduledTime: Date.UTC(2026, 11, 5, 4) }, scheduledReminderEnv());
+    assert.equal(mock.calls.length, 0);
+  } finally {
+    mock.restore();
+  }
+});

@@ -9,6 +9,7 @@ import {
   ActivityIndicator,
   Image,
   TextInput,
+  Platform,
 } from 'react-native';
 import { useLocalSearchParams, router, useFocusEffect } from 'expo-router';
 import {
@@ -135,6 +136,7 @@ export default function CarDetailScreen() {
   const [inspectionPhotos, setInspectionPhotos] = useState<Record<string, { path: string; url?: string; preview?: string }[]>>({});
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<Tab>('notes');
+  const [deletingCar, setDeletingCar] = useState(false);
 
   // Sheet state
   const [noteSheet, setNoteSheet] = useState(false);
@@ -310,21 +312,35 @@ export default function CarDetailScreen() {
     }
   };
 
+  const performDeleteCar = async () => {
+    if (deletingCar) return;
+    setDeletingCar(true);
+    try {
+      await apiClient.cars.delete(id);
+      router.replace('/(tabs)');
+    } catch (error) {
+      setDeletingCar(false);
+      const message = error instanceof Error ? error.message : 'Terjadi kesalahan.';
+      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+        window.alert(`Gagal menghapus\n\n${message}`);
+      } else {
+        Alert.alert('Gagal menghapus', message);
+      }
+    }
+  };
+
   const deleteCar = () => {
-    Alert.alert('Hapus Mobil', `Hapus "${car?.name}"? Semua catatan akan terhapus.`, [
+    if (deletingCar) return;
+    const confirmation = `Hapus "${car?.name}"? Semua catatan akan terhapus.`;
+    if (Platform.OS === 'web') {
+      if (typeof window === 'undefined' || !window.confirm(confirmation)) return;
+      void performDeleteCar();
+      return;
+    }
+
+    Alert.alert('Hapus Mobil', confirmation, [
       { text: 'Batal', style: 'cancel' },
-      {
-        text: 'Hapus',
-        style: 'destructive',
-        onPress: async () => {
-          try {
-            await apiClient.cars.delete(id);
-            router.replace('/(tabs)');
-          } catch (error) {
-            Alert.alert('Gagal menghapus', error instanceof Error ? error.message : 'Terjadi kesalahan.');
-          }
-        },
-      },
+      { text: 'Hapus', style: 'destructive', onPress: () => { void performDeleteCar(); } },
     ]);
   };
 
@@ -589,7 +605,13 @@ export default function CarDetailScreen() {
             >
               <Pencil size={20} color={Colors.white} strokeWidth={2.2} />
             </TouchableOpacity>
-            <TouchableOpacity onPress={deleteCar} style={styles.iconBtn}>
+            <TouchableOpacity
+              onPress={deleteCar}
+              style={styles.iconBtn}
+              disabled={deletingCar}
+              accessibilityRole="button"
+              accessibilityLabel={deletingCar ? 'Menghapus mobil' : 'Hapus mobil'}
+            >
               <Trash2 size={20} color={Colors.white} strokeWidth={2.2} />
             </TouchableOpacity>
           </View> : null}

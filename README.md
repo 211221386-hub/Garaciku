@@ -66,6 +66,44 @@ Filter ketersediaan mobil memerlukan migration `20261202170000_check_unit_availa
 
 Jika submit Transportation gagal dengan error `operator does not exist: text = uuid`, jalankan migration `20261203140000_fix_rental_cycle_user_id_type.sql`. Migration ini memperbaiki pengecekan siklus aktif yang membandingkan `rental_records.user_id` (text) dengan ID user (uuid).
 
+Reminder keterlambatan Transportation memerlukan migration `20261203160000_rental_delay_reminders.sql` dan secret `RENTAL_DELAY_AUTOMATION_URL`. Worker memeriksa rental yang telah melewati waktu pengembalian, belum dikonfirmasi kembali, dan itinerary akhirnya belum dikirim. Reminder pertama dikirim segera setelah status Delay terdeteksi; pengingat berikutnya dikirim pukul 10.00 WIB pada hari kerja, maksimal satu per rental per hari. Pengiriman berhenti setelah itinerary akhir di-submit, tidak menunggu persetujuan Admin. Cron Worker berjalan tiap menit untuk mendeteksi status Delay berdasarkan tanggal/jam pengembalian; pada akhir pekan Worker tidak mengirim reminder.
+
+Flow Power Automate menggunakan trigger **When an HTTP request is received**. Kirim email ke alamat email akun peminjam (`users.email`), gunakan `recipient_name` sebagai nama penerima, dan sertakan `action_url` sebagai tautan ke tab Approval di aplikasi. Worker tidak menggunakan `renter_email` yang diisi pada pengajuan. Alamat profil akun belum memiliki status verifikasi email di aplikasi; pastikan alamat tersebut sudah diperiksa sebelum mengaktifkan flow.
+
+Schema request untuk trigger Power Automate:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "event": { "type": "string" },
+    "idempotency_key": { "type": "string" },
+    "rental_id": { "type": "string" },
+    "email": { "type": "string" },
+    "recipient_name": { "type": "string" },
+    "car_name": { "type": "string" },
+    "plate_number": { "type": ["string", "null"] },
+    "end_date": { "type": "string" },
+    "end_time": { "type": "string" },
+    "reminder_date": { "type": "string" },
+    "action_url": { "type": "string" }
+  },
+  "required": [
+    "event",
+    "idempotency_key",
+    "rental_id",
+    "email",
+    "recipient_name",
+    "car_name",
+    "plate_number",
+    "end_date",
+    "end_time",
+    "reminder_date",
+    "action_url"
+  ]
+}
+```
+
 Migrasi awal menyertakan akun demo. Jangan memakai akun atau password demo untuk deployment produksi; siapkan kredensial produksi yang unik dan verifikasi login sebelum membuka aplikasi ke pengguna.
 
 ### Bulk Onboarding User
@@ -107,6 +145,7 @@ Konfigurasi Wrangler juga membatasi login menjadi 20 request per menit per IP da
 | `INVESTIGATION_AUTOMATION_URL` | Tidak | URL webhook notifikasi Investigation setelah disetujui. Atur sebagai Worker secret jika integrasi digunakan. |
 | `ADMIN_APPROVAL_AUTOMATION_URL` | Tidak | URL webhook Power Automate untuk notifikasi pengajuan Transportation dan Investigation yang menunggu approval. Atur sebagai Worker secret. |
 | `PASSWORD_RESET_AUTOMATION_URL` | Untuk lupa password | URL webhook Power Automate khusus untuk mengirim kode reset password. Jangan gunakan flow notifikasi approval admin. |
+| `RENTAL_DELAY_AUTOMATION_URL` | Untuk reminder Delay | URL webhook Power Automate untuk reminder itinerary akhir Transportation. Atur sebagai Worker secret. |
 
 Atur secret deployment dengan Wrangler:
 
@@ -117,6 +156,7 @@ npx wrangler secret put RENTAL_AUTOMATION_URL
 npx wrangler secret put INVESTIGATION_AUTOMATION_URL
 npx wrangler secret put ADMIN_APPROVAL_AUTOMATION_URL
 npx wrangler secret put PASSWORD_RESET_AUTOMATION_URL
+npx wrangler secret put RENTAL_DELAY_AUTOMATION_URL
 ```
 
 Jalankan perintah webhook hanya jika integrasi notifikasi digunakan. Wrangler akan meminta nilai secret secara interaktif.

@@ -2029,7 +2029,192 @@ async function handleInspectionPhoto(request, env, user) {
   return { status: 400, error: 'Aksi foto pengecekan tidak valid.' };
 }
 
+const JAKARTA_OFFSET_MS = 7 * 60 * 60 * 1000;
+const REMINDER_BATCH_SIZE = 100;
+const REMINDER_PAGE_SIZE = 500;
+
+function getJakartaClock(timestamp) {
+  const date = new Date(timestamp + JAKARTA_OFFSET_MS);
+  return {
+    date: date.toISOString().slice(0, 10),
+    time: `${String(date.getUTCHours()).padStart(2, '0')}:${String(date.getUTCMinutes()).padStart(2, '0')}`,
+    day: date.getUTCDay(),
+  };
+}
+
+function getRentalEndTimestamp(rental) {
+  if (typeof rental.end_date !== 'string' || typeof rental.end_time !== 'string') return null;
+  const timeParts = /^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d)(?:\.\d+)?)?$/.exec(rental.end_time);
+  if (!timeParts) return null;
+  const end = new Date(`${rental.end_date}T${timeParts[1]}:${timeParts[2]}:${timeParts[3] ?? '00'}+07:00`);
+  return Number.isNaN(end.getTime()) ? null : end.getTime();
+}
+
+async function getWorkerRows(env, table, params) {
+  const rows = [];
+  for (let offset = 0; ; offset += REMINDER_PAGE_SIZE) {
+    const url = new URL(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/${table}`);
+    for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+    url.searchParams.set('limit', String(REMINDER_PAGE_SIZE));
+    url.searchParams.set('offset', String(offset));
+    const response = await fetch(url, {
+      headers: serviceHeaders(env, { Range: `${offset}-${offset + REMINDER_PAGE_SIZE - 1}` }),
+    });
+    const result = await response.json().catch(() => null);
+    if (!response.ok || !Array.isArray(result)) throw new Error(`Failed to load ${table} for rental reminders.`);
+    rows.push(...result);
+    if (result.length < REMINDER_PAGE_SIZE) return rows;
+  }
+}
+
+async function getRowsByIds(env, table, ids, select, idColumn = 'id') {
+  const rows = [];
+  for (let index = 0; index < ids.length; index += REMINDER_BATCH_SIZE) {
+    const batch = ids.slice(index, index + REMINDER_BATCH_SIZE);
+    rows.push(...await getWorkerRows(env, table, {
+      select,
+      [idColumn]: `in.(${batch.join(',')})`,
+    }));
+  }
+  return rows;
+}
+
+async function updateDelayReminderLog(env, rentalId, reminderDate, status, errorMessage = null) {
+  const response = await fetch(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/rpc/complete_rental_delay_reminder`, {
+    method: 'POST',
+    headers: serviceHeaders(env, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      _rental_id: rentalId,
+      _reminder_date: reminderDate,
+      _status: status,
+      _error: errorMessage,
+    }),
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok || result !== true) throw new Error('Failed to update the rental reminder delivery log.');
+}
+
+async function claimDelayReminder(env, rentalId, reminderDate) {
+  const response = await fetch(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/rpc/claim_rental_delay_reminder`, {
+    method: 'POST',
+    headers: serviceHeaders(env, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ _rental_id: rentalId, _reminder_date: reminderDate }),
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok || typeof result !== 'boolean') throw new Error('Failed to claim the rental reminder delivery slot.');
+  return result;
+}
+
+async function sendDelayReminder(env, rental, user, car, reminderDate) {
+  const endTime = rental.end_time.length === 5 ? `${rental.end_time}:00` : rental.end_time;
+  const payload = {
+    event: 'rental_delay_reminder',
+    idempotency_key: `${rental.id}:${reminderDate}`,
+    rental_id: rental.id,
+    email: user.email.trim(),
+    recipient_name: user.full_name?.trim() || rental.renter_name || 'Peminjam',
+    car_name: car.name,
+    plate_number: typeof car.plate_number === 'string' ? car.plate_number : null,
+    end_date: rental.end_date,
+    end_time: endTime,
+    reminder_date: reminderDate,
+    action_url: `${env.APP_ORIGIN.replace(/\/$/, '')}/approval`,
+  };
+  if (!await claimDelayReminder(env, rental.id, reminderDate)) return false;
+
+  try {
+    const response = await fetch(env.RENTAL_DELAY_AUTOMATION_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) {
+      const errorMessage = `Power Automate webhook returned status ${response.status}.`;
+      await updateDelayReminderLog(env, rental.id, reminderDate, 'failed', errorMessage);
+      console.error(`Rental delay reminder failed for ${rental.id}: ${errorMessage}`);
+      return false;
+    }
+    await updateDelayReminderLog(env, rental.id, reminderDate, 'sent');
+    return true;
+  } catch {
+    const errorMessage = 'Webhook request failed.';
+    await updateDelayReminderLog(env, rental.id, reminderDate, 'failed', errorMessage);
+    console.error(`Rental delay reminder failed for ${rental.id}.`);
+    return false;
+  }
+}
+
+async function sendOverdueRentalReminders(controller, env) {
+  if (!env.RENTAL_DELAY_AUTOMATION_URL) {
+    console.error('RENTAL_DELAY_AUTOMATION_URL is not configured; rental delay reminders are disabled.');
+    return;
+  }
+
+  const clock = getJakartaClock(controller.scheduledTime ?? Date.now());
+  if (clock.day === 0 || clock.day === 6) return;
+
+  const rentals = await getWorkerRows(env, 'rental_records', {
+    select: 'id,car_id,user_id,renter_name,end_date,end_time,status,return_confirmed_at',
+    status: 'in.(active,approved,overdue)',
+    end_date: `lte.${clock.date}`,
+    return_confirmed_at: 'is.null',
+    order: 'end_date.asc,id.asc',
+  });
+  const now = controller.scheduledTime ?? Date.now();
+  const overdueRentals = rentals.filter((rental) => {
+    const endTimestamp = getRentalEndTimestamp(rental);
+    return endTimestamp !== null
+      && (rental.status === 'overdue' || endTimestamp <= now);
+  });
+  if (overdueRentals.length === 0) return;
+
+  const rentalIds = overdueRentals.map((rental) => rental.id);
+  const submittedItineraries = [];
+  for (let index = 0; index < rentalIds.length; index += REMINDER_BATCH_SIZE) {
+    const batch = rentalIds.slice(index, index + REMINDER_BATCH_SIZE);
+    submittedItineraries.push(...await getWorkerRows(env, 'rental_return_itineraries', {
+      select: 'rental_id',
+      rental_id: `in.(${batch.join(',')})`,
+      submitted_at: 'not.is.null',
+    }));
+  }
+  const submittedRentalIds = new Set(submittedItineraries.map((itinerary) => itinerary.rental_id));
+  const pendingRentals = overdueRentals.filter((rental) => !submittedRentalIds.has(rental.id));
+  if (pendingRentals.length === 0) return;
+
+  const pendingIds = pendingRentals.map((rental) => rental.id);
+  const [users, cars, reminderLogs] = await Promise.all([
+    getRowsByIds(env, 'users', [...new Set(pendingRentals.map((rental) => rental.user_id))], 'id,email,full_name,is_active'),
+    getRowsByIds(env, 'cars', [...new Set(pendingRentals.map((rental) => rental.car_id))], 'id,name,plate_number'),
+    getRowsByIds(env, 'rental_delay_reminders', pendingIds, 'rental_id,last_sent_date,status', 'rental_id'),
+  ]);
+  const usersById = new Map(users.map((user) => [user.id, user]));
+  const carsById = new Map(cars.map((car) => [car.id, car]));
+  const reminderByRentalId = new Map(reminderLogs.map((log) => [log.rental_id, log]));
+
+  for (const rental of pendingRentals) {
+    const user = usersById.get(rental.user_id);
+    const car = carsById.get(rental.car_id);
+    if (!user?.is_active || typeof user.email !== 'string' || !/^\S+@\S+\.\S+$/.test(user.email.trim())) {
+      console.error(`Rental delay reminder skipped for ${rental.id}: active account email is missing or invalid.`);
+      continue;
+    }
+    if (!car || typeof car.name !== 'string' || !car.name.trim()) {
+      console.error(`Rental delay reminder skipped for ${rental.id}: vehicle details are unavailable.`);
+      continue;
+    }
+
+    const previousReminder = reminderByRentalId.get(rental.id);
+    if (previousReminder?.last_sent_date === clock.date) continue;
+    if (previousReminder?.last_sent_date && clock.time < '10:00') continue;
+    await sendDelayReminder(env, rental, user, car, clock.date);
+  }
+}
+
 export default {
+  async scheduled(controller, env) {
+    await sendOverdueRentalReminders(controller, env);
+  },
   async fetch(request, env) {
     const url = new URL(request.url);
     const routes = new Set([
