@@ -16,11 +16,11 @@ const CURRENT_AGREEMENT_VERSION = '1.0';
 const COLUMNS = {
   users: new Set(['id', 'username', 'full_name', 'email', 'phone', 'role', 'is_active', 'must_reset_password', 'created_at']),
   cars: new Set(['id', 'name', 'brand', 'model', 'year', 'plate_number', 'color', 'photo_url', 'operational_status', 'periodic_service_start_date', 'annual_tax_due_date', 'plate_tax_due_date', 'created_at']),
-  daily_notes: new Set(['id', 'car_id', 'created_by', 'created_name', 'section', 'note_date', 'start_date', 'start_time', 'end_date', 'end_time', 'start_km', 'end_km', 'start_fuel', 'end_fuel', 'content', 'detail', 'need_trial_outside', 'rejection_comment', 'status', 'return_confirmed_by', 'return_confirmed_at', 'reviewed_by', 'reviewed_at', 'created_at']),
+  daily_notes: new Set(['id', 'car_id', 'created_by', 'created_name', 'section', 'note_date', 'start_date', 'start_time', 'end_date', 'end_time', 'start_km', 'end_km', 'start_fuel', 'end_fuel', 'content', 'detail', 'need_trial_outside', 'rejection_comment', 'status', 'return_confirmed_by', 'return_confirmed_at', 'reviewed_by', 'reviewed_at', 'key_handover_required', 'key_handed_over_by', 'key_handed_over_at', 'cancelled_by', 'cancelled_at', 'cancellation_reason', 'created_at']),
   completeness_items: new Set(['id', 'car_id', 'name', 'is_present', 'reminder_type', 'next_due_date', 'created_at']),
   damages: new Set(['id', 'car_id', 'rental_id', 'daily_note_id', 'is_return_draft', 'description', 'severity', 'status', 'reported_date', 'resolved_date', 'created_at']),
   service_records: new Set(['id', 'car_id', 'service_date', 'service_type', 'description', 'cost', 'mileage', 'workshop', 'status', 'next_service_date', 'next_service_mileage', 'reminder_enabled', 'is_recurring', 'reminder_interval_months', 'reminder_interval_mileage', 'created_name', 'created_at']),
-  rental_records: new Set(['id', 'car_id', 'user_id', 'renter_name', 'renter_email', 'renter_phone', 'start_date', 'start_time', 'end_date', 'end_time', 'total_cost', 'purpose', 'rejection_comment', 'status', 'approved_by', 'approved_at', 'return_confirmed_by', 'return_confirmed_at', 'notes', 'created_at']),
+  rental_records: new Set(['id', 'car_id', 'user_id', 'renter_name', 'renter_email', 'renter_phone', 'start_date', 'start_time', 'end_date', 'end_time', 'total_cost', 'purpose', 'rejection_comment', 'status', 'approved_by', 'approved_at', 'return_confirmed_by', 'return_confirmed_at', 'key_handover_required', 'key_handed_over_by', 'key_handed_over_at', 'cancelled_by', 'cancelled_at', 'cancellation_reason', 'notes', 'created_at']),
   vehicle_inspections: new Set(['id', 'car_id', 'inspector_user_id', 'inspector_name', 'inspection_date', 'mileage', 'model_snapshot', 'plate_snapshot', 'status', 'checked_prepared_by', 'checked_prepared_name', 'checked_prepared_at', 'approved_by', 'approved_name', 'approved_at', 'created_at']),
   vehicle_inspection_items: new Set(['id', 'inspection_id', 'category', 'item_name', 'result', 'remark', 'countermeasure', 'sort_order', 'created_at']),
   vehicle_inspection_photos: new Set(['id', 'item_id', 'object_path', 'created_at']),
@@ -530,6 +530,12 @@ async function proxyMutation(env, user, body) {
         delete record.return_confirmed_at;
         delete record.reviewed_by;
         delete record.reviewed_at;
+        delete record.key_handover_required;
+        delete record.key_handed_over_by;
+        delete record.key_handed_over_at;
+        delete record.cancelled_by;
+        delete record.cancelled_at;
+        delete record.cancellation_reason;
       }
     } else {
       for (const record of records) {
@@ -544,7 +550,27 @@ async function proxyMutation(env, user, body) {
         delete record.return_confirmed_at;
         delete record.reviewed_by;
         delete record.reviewed_at;
+        delete record.key_handover_required;
+        delete record.key_handed_over_by;
+        delete record.key_handed_over_at;
+        delete record.cancelled_by;
+        delete record.cancelled_at;
+        delete record.cancellation_reason;
       }
+    }
+  }
+  if (table === 'rental_records' && operation === 'update') {
+    const records = Array.isArray(values) ? values : [values];
+    for (const record of records) {
+      delete record.status;
+      delete record.key_handover_required;
+      delete record.key_handed_over_by;
+      delete record.key_handed_over_at;
+      delete record.cancelled_by;
+      delete record.cancelled_at;
+      delete record.cancellation_reason;
+      delete record.return_confirmed_by;
+      delete record.return_confirmed_at;
     }
   }
   if (table === 'vehicle_inspections' && operation === 'insert') {
@@ -1910,6 +1936,102 @@ async function rejectRentalCycleUnit(request, env, user) {
   return { status: 200, data: result };
 }
 
+async function confirmRequestKeyHandover(request, env, user) {
+  if (![1, 2].includes(user.role)) return { status: 403, error: 'Hanya Role 1 atau 2 yang dapat mengonfirmasi serah-terima kunci.' };
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return { status: 400, error: 'Invalid JSON body.' };
+  }
+
+  const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  if (!body || !['transportation', 'investigation'].includes(body.request_type)
+    || typeof body.request_id !== 'string' || !uuidPattern.test(body.request_id)) {
+    return { status: 400, error: 'Jenis atau ID pengajuan tidak valid.' };
+  }
+
+  const isRental = body.request_type === 'transportation';
+  const rpcName = isRental ? 'confirm_rental_key_handover' : 'confirm_investigation_key_handover';
+  const response = await fetch(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/rpc/${rpcName}`, {
+    method: 'POST',
+    headers: serviceHeaders(env, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      [isRental ? '_rental_id' : '_note_id']: body.request_id,
+      _confirmed_by: user.id,
+      _user_role: user.role,
+    }),
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok) return { status: 409, error: typeof result?.message === 'string' ? result.message : 'Konfirmasi serah-terima kunci gagal.' };
+  return { status: 200, data: Array.isArray(result) ? result[0] : result };
+}
+
+async function sendRequestCancellationNotification(env, user, requestType, request) {
+  if (!env.REQUEST_CANCELLATION_AUTOMATION_URL) {
+    return 'Pengajuan dibatalkan, tetapi notifikasi Admin belum dikonfigurasi.';
+  }
+
+  try {
+    const response = await fetch(env.REQUEST_CANCELLATION_AUTOMATION_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        event: 'request_cancelled',
+        request_type: requestType,
+        request_id: request.id,
+        requester_name: user.full_name,
+        requester_email: user.email,
+        reason: request.cancellation_reason,
+        action_url: `${env.APP_ORIGIN.replace(/\/$/, '')}/approval`,
+      }),
+    });
+    if (!response.ok) return `Pengajuan dibatalkan, tetapi Power Automate membalas dengan status ${response.status}.`;
+    return null;
+  } catch {
+    return 'Pengajuan dibatalkan, tetapi notifikasi Admin gagal dikirim.';
+  }
+}
+
+async function cancelRequest(request, env, user) {
+  if (![1, 2, 3, 4].includes(user.role)) return { status: 403, error: 'Role ini tidak dapat membatalkan pengajuan.' };
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return { status: 400, error: 'Invalid JSON body.' };
+  }
+
+  const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  if (!body || !['transportation', 'investigation'].includes(body.request_type)
+    || typeof body.request_id !== 'string' || !uuidPattern.test(body.request_id)
+    || typeof body.reason !== 'string' || !body.reason.trim() || body.reason.trim().length > 500) {
+    return { status: 400, error: 'Jenis pengajuan, ID, atau alasan pembatalan tidak valid.' };
+  }
+
+  const isRental = body.request_type === 'transportation';
+  const requestType = isRental ? 'Transportation' : 'Investigation';
+  const rpcName = isRental ? 'cancel_rental_request' : 'cancel_investigation_request';
+  const response = await fetch(`${env.SUPABASE_URL.replace(/\/$/, '')}/rest/v1/rpc/${rpcName}`, {
+    method: 'POST',
+    headers: serviceHeaders(env, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      [isRental ? '_rental_id' : '_note_id']: body.request_id,
+      _user_id: user.id,
+      _user_role: user.role,
+      _reason: body.reason.trim(),
+    }),
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok) return { status: 409, error: typeof result?.message === 'string' ? result.message : 'Pembatalan pengajuan gagal.' };
+
+  const data = Array.isArray(result) ? result[0] : result;
+  const notificationError = await sendRequestCancellationNotification(env, user, requestType, data);
+  return { status: 200, data, ...(notificationError ? { notificationError } : {}) };
+}
+
 async function approveVehicleInspection(request, env, user) {
   if (user.role !== 1) return { status: 403, error: 'Hanya Role 1 yang dapat memberikan Approved.' };
   if (typeof user.full_name !== 'string' || !user.full_name.trim()) return { status: 400, error: 'Nama pemberi Approved belum tersedia pada profil akun.' };
@@ -2234,6 +2356,8 @@ export default {
       '/api/cars/fuel-levels',
       '/api/rentals/create-cycle',
       '/api/rentals/confirm-return',
+      '/api/requests/key-handover',
+      '/api/requests/cancel',
       '/api/rentals/return-itinerary',
       '/api/rentals/reject-unit',
       '/api/damages/photos',
@@ -2356,6 +2480,29 @@ export default {
       } catch (error) {
         console.error('Approval counts could not be loaded:', error);
         return Response.json({ error: 'Approval counts are temporarily unavailable.' }, { status: 503, headers });
+      }
+    }
+
+    if (url.pathname === '/api/requests/key-handover') {
+      try {
+        const result = await confirmRequestKeyHandover(request, env, user);
+        return Response.json(result.status >= 400 ? { error: result.error } : { data: result.data }, { status: result.status, headers });
+      } catch (error) {
+        console.error('Request key handover confirmation failed:', error);
+        return Response.json({ error: 'Konfirmasi serah-terima kunci tidak dapat diproses.' }, { status: 503, headers });
+      }
+    }
+
+    if (url.pathname === '/api/requests/cancel') {
+      try {
+        const result = await cancelRequest(request, env, user);
+        return Response.json(result.status >= 400
+          ? { error: result.error }
+          : { data: result.data, ...(result.notificationError ? { notificationError: result.notificationError } : {}) },
+        { status: result.status, headers });
+      } catch (error) {
+        console.error('Request cancellation failed:', error);
+        return Response.json({ error: 'Pembatalan pengajuan tidak dapat diproses.' }, { status: 503, headers });
       }
     }
 

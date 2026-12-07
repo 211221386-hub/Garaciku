@@ -151,6 +151,43 @@ async function createWorkerRentalCycle(payload: CreateRentalCycleInput): Promise
 }
 
 class ApiClient {
+  requests = {
+    confirmKeyHandover: async (requestType: 'transportation' | 'investigation', requestId: string) => {
+      const session = getSession();
+      if (!session?.token || ![1, 2].includes(session.user.role)) {
+        throw new Error('Hanya Role 1 atau 2 yang dapat mengonfirmasi serah-terima kunci.');
+      }
+      const response = await fetch(workerApiUrl('/api/requests/key-handover'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.token}` },
+        body: JSON.stringify({ request_type: requestType, request_id: requestId }),
+      });
+      const result = await response.json().catch(() => null) as { data?: RentalRecord | DailyNote; error?: string } | null;
+      if (!response.ok || !result?.data) {
+        throw new Error(result?.error ?? `Worker mengembalikan status ${response.status}.`);
+      }
+      return result.data;
+    },
+    cancel: async (requestType: 'transportation' | 'investigation', requestId: string, reason: string) => {
+      const session = getSession();
+      if (!session?.token) throw new Error('Sesi login tidak valid. Silakan login ulang.');
+      const response = await fetch(workerApiUrl('/api/requests/cancel'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.token}` },
+        body: JSON.stringify({ request_type: requestType, request_id: requestId, reason }),
+      });
+      const result = await response.json().catch(() => null) as {
+        data?: RentalRecord | DailyNote;
+        error?: string;
+        notificationError?: string;
+      } | null;
+      if (!response.ok || !result?.data) {
+        throw new Error(result?.error ?? `Worker mengembalikan status ${response.status}.`);
+      }
+      return { request: result.data, notificationError: result.notificationError };
+    },
+  };
+
   approvals = {
     getCounts: async (): Promise<ApprovalCounts> => {
       const session = getSession();

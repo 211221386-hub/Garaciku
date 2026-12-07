@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import { Alert, FlatList, RefreshControl, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
-import { Check, ClipboardCheck, X } from 'lucide-react-native';
+import { Check, ClipboardCheck, KeyRound, X } from 'lucide-react-native';
 import { useFocusEffect } from 'expo-router';
 import { apiClient } from '@/lib/api';
 import { getSession } from '@/lib/auth';
@@ -17,11 +17,24 @@ type ApprovalQueueItem =
   | { kind: 'transportation'; item: ApprovalRental; vehicleName: string; plateNumber: string }
   | { kind: 'investigation'; item: ApprovalInvestigation; vehicleName: string; plateNumber: string };
 const canApprove = () => [1, 2].includes(getSession()?.user.role ?? 0);
+const isTransportationAwaitingHandover = (rental: RentalRecord) => rental.key_handover_required
+  && !rental.key_handed_over_at
+  && ['approved', 'active', 'overdue'].includes(rental.status);
+const canCancelTransportation = (rental: RentalRecord, userId?: string) => rental.user_id === userId
+  && !rental.key_handed_over_at
+  && (rental.status === 'pending' || isTransportationAwaitingHandover(rental));
+const isInvestigationAwaitingHandover = (note: DailyNote) => note.key_handover_required
+  && !note.key_handed_over_at
+  && note.status === 'active';
+const canCancelInvestigation = (note: DailyNote, userId?: string) => note.created_by === userId
+  && !note.key_handed_over_at
+  && (note.status === 'pending_approval' || isInvestigationAwaitingHandover(note));
 const investigationStatusConfig: Record<DailyNote['status'], { label: string; backgroundColor: string; color: string }> = {
   pending_approval: { label: 'Menunggu persetujuan', backgroundColor: '#FEF3C7', color: '#92400E' },
   active: { label: 'Disetujui', backgroundColor: '#DCFCE7', color: '#15803D' },
   completed: { label: 'Selesai', backgroundColor: Colors.surfaceAlt, color: Colors.textSecondary },
   rejected: { label: 'Ditolak', backgroundColor: '#FEE2E2', color: Colors.error },
+  cancelled: { label: 'Dibatalkan', backgroundColor: '#FEE2E2', color: Colors.error },
 };
 
 const statusConfig: Record<RentalStatus, { label: string; backgroundColor: string; color: string }> = {
@@ -49,6 +62,14 @@ export default function ApprovalScreen() {
   const [processingInvestigationId, setProcessingInvestigationId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [notificationError, setNotificationError] = useState<string | null>(null);
+  const [handoverProcessingId, setHandoverProcessingId] = useState<string | null>(null);
+  const [cancellation, setCancellation] = useState<{
+    requestType: 'transportation' | 'investigation';
+    requestId: string;
+    requesterName: string;
+    reason: string;
+  } | null>(null);
+  const [cancellationProcessing, setCancellationProcessing] = useState(false);
 
   const fetchApprovals = useCallback(async () => {
     try {
@@ -141,6 +162,45 @@ export default function ApprovalScreen() {
     }
   };
 
+  const confirmKeyHandover = async (requestType: 'transportation' | 'investigation', requestId: string) => {
+    setHandoverProcessingId(requestId);
+    setNotificationError(null);
+    try {
+      await apiClient.requests.confirmKeyHandover(requestType, requestId);
+      await fetchApprovals();
+    } catch (error) {
+      setNotificationError(error instanceof Error ? error.message : 'Gagal mencatat serah-terima kunci.');
+    } finally {
+      setHandoverProcessingId(null);
+    }
+  };
+
+  const cancelRequest = async () => {
+    if (!cancellation || cancellationProcessing) return;
+    if (!cancellation.reason.trim() || cancellation.reason.trim().length > 500) return;
+    setCancellationProcessing(true);
+    setNotificationError(null);
+    try {
+      const result = await apiClient.requests.cancel(
+        cancellation.requestType,
+        cancellation.requestId,
+        cancellation.reason.trim(),
+      );
+      setCancellation(null);
+      setNotificationError(result.notificationError ?? null);
+      await fetchApprovals();
+    } catch (error) {
+      setNotificationError(error instanceof Error ? error.message : 'Gagal membatalkan pengajuan.');
+    } finally {
+      setCancellationProcessing(false);
+    }
+  };
+
+  const openCancellation = (requestType: 'transportation' | 'investigation', requestId: string, requesterName: string) => {
+    setNotificationError(null);
+    setCancellation({ requestType, requestId, requesterName, reason: '' });
+  };
+
   const carsById = new Map(cars.map((car) => [car.id, car] as const));
   const approvalItems: ApprovalQueueItem[] = activeTab === 'transportation'
     ? rentals.map((item) => {
@@ -219,7 +279,7 @@ export default function ApprovalScreen() {
                 <Text style={styles.email}>{entry.item.renter_email}</Text>
               </View>
               <View style={styles.typeBadge}><Text style={styles.typeBadgeText}>Transportation</Text></View>
-              <View style={[styles.pending, { backgroundColor: statusConfig[entry.item.status].backgroundColor }]}><Text style={[styles.pendingText, { color: statusConfig[entry.item.status].color }]}>{statusConfig[entry.item.status].label}</Text></View>
+              <View style={[styles.pending, { backgroundColor: isTransportationAwaitingHandover(entry.item) ? '#FEF3C7' : statusConfig[entry.item.status].backgroundColor }]}><Text style={[styles.pendingText, { color: isTransportationAwaitingHandover(entry.item) ? '#92400E' : statusConfig[entry.item.status].color }]}>{isTransportationAwaitingHandover(entry.item) ? 'Menunggu serah-terima kunci' : statusConfig[entry.item.status].label}</Text></View>
             </View>
             <Text style={styles.meta}>{formatDate(entry.item.start_date)}{entry.item.end_date ? ` - ${formatDate(entry.item.end_date)}` : ''}</Text>
             <Text style={styles.vehicle}>{entry.vehicleName} · Plat: {entry.plateNumber || 'Tidak tersedia'}</Text>
@@ -245,16 +305,57 @@ export default function ApprovalScreen() {
                 </View>
               </>
             ) : entry.item.status === 'pending' ? (
-              <Text style={styles.waiting}>Menunggu Admin memilih dan menyetujui mobil.</Text>
-            ) : ['approved', 'active', 'overdue'].includes(entry.item.status) ? (
               <>
-                <Text style={styles.waiting}>Transportation disetujui. Peminjam mengisi itinerary dan Admin mengonfirmasi penerimaan unit.</Text>
-                <TransportationReturnActions rental={entry.item} isAdmin={canApprove()} onUpdated={fetchApprovals} />
+                <Text style={styles.waiting}>Menunggu Admin memilih dan menyetujui mobil.</Text>
+                {canCancelTransportation(entry.item, getSession()?.user.id) ? (
+                  <TouchableOpacity
+                    style={[styles.action, styles.reject, styles.lifecycleAction]}
+                    onPress={() => openCancellation('transportation', entry.item.id, entry.item.renter_name)}
+                  >
+                    <X size={17} color={Colors.error} />
+                    <Text style={[styles.actionText, { color: Colors.error }]}>Batalkan pengajuan</Text>
+                  </TouchableOpacity>
+                ) : null}
               </>
+            ) : ['approved', 'active', 'overdue'].includes(entry.item.status) ? (
+              isTransportationAwaitingHandover(entry.item) ? (
+                <>
+                  <Text style={styles.waiting}>Transportation disetujui dan jadwal unit ditahan. Tunggu sampai kunci benar-benar diserahkan kepada peminjam.</Text>
+                  {canApprove() ? (
+                    <TouchableOpacity
+                      style={[styles.action, styles.approve, styles.lifecycleAction, handoverProcessingId === entry.item.id && styles.actionDisabled]}
+                      onPress={() => { void confirmKeyHandover('transportation', entry.item.id); }}
+                      disabled={handoverProcessingId === entry.item.id}
+                    >
+                      <KeyRound size={17} color={Colors.white} />
+                      <Text style={[styles.actionText, { color: Colors.white }]}>{handoverProcessingId === entry.item.id ? 'Memproses...' : 'Konfirmasi kunci diserahkan'}</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                  {canCancelTransportation(entry.item, getSession()?.user.id) ? (
+                    <TouchableOpacity
+                      style={[styles.action, styles.reject, styles.lifecycleAction]}
+                      onPress={() => openCancellation('transportation', entry.item.id, entry.item.renter_name)}
+                    >
+                      <X size={17} color={Colors.error} />
+                      <Text style={[styles.actionText, { color: Colors.error }]}>Batalkan pengajuan</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  <Text style={styles.waiting}>Transportation disetujui. Peminjam mengisi itinerary dan Admin mengonfirmasi penerimaan unit.</Text>
+                  <TransportationReturnActions rental={entry.item} isAdmin={canApprove()} onUpdated={fetchApprovals} />
+                </>
+              )
             ) : entry.item.status === 'completed' ? (
               <>
                 <Text style={styles.waiting}>Transportation selesai.</Text>
                 <TransportationReturnActions rental={entry.item} isAdmin={false} onUpdated={fetchApprovals} />
+              </>
+            ) : entry.item.status === 'cancelled' ? (
+              <>
+                <Text style={styles.waiting}>Pengajuan Transportation dibatalkan.</Text>
+                {entry.item.cancellation_reason ? <Text style={styles.rejectionText}>{entry.item.cancellation_reason}</Text> : null}
               </>
             ) : <Text style={styles.waiting}>Permintaan Anda ditolak.</Text>}
           </View>
@@ -266,8 +367,8 @@ export default function ApprovalScreen() {
                 <Text style={styles.name}>{entry.item.created_name || 'Pengguna'}</Text>
               </View>
               <View style={styles.typeBadge}><Text style={styles.typeBadgeText}>Investigation</Text></View>
-              <View style={[styles.pending, { backgroundColor: investigationStatusConfig[entry.item.status].backgroundColor }]}>
-                <Text style={[styles.pendingText, { color: investigationStatusConfig[entry.item.status].color }]}>{investigationStatusConfig[entry.item.status].label}</Text>
+              <View style={[styles.pending, { backgroundColor: isInvestigationAwaitingHandover(entry.item) ? '#FEF3C7' : investigationStatusConfig[entry.item.status].backgroundColor }]}>
+                <Text style={[styles.pendingText, { color: isInvestigationAwaitingHandover(entry.item) ? '#92400E' : investigationStatusConfig[entry.item.status].color }]}>{isInvestigationAwaitingHandover(entry.item) ? 'Menunggu serah-terima kunci' : investigationStatusConfig[entry.item.status].label}</Text>
               </View>
             </View>
             <Text style={styles.meta}>{formatDate(entry.item.start_date)}{entry.item.end_date ? ` - ${formatDate(entry.item.end_date)}` : ''}</Text>
@@ -298,12 +399,49 @@ export default function ApprovalScreen() {
                   <Text style={[styles.actionText, { color: Colors.white }]}>{processingInvestigationId === entry.item.id ? 'Memproses...' : 'Approve'}</Text>
                 </TouchableOpacity>
               </View>
+            ) : entry.item.status === 'active' && isInvestigationAwaitingHandover(entry.item) ? (
+              <>
+                <Text style={styles.waiting}>Investigation disetujui dan jadwal unit ditahan. Tunggu sampai kunci benar-benar diserahkan kepada peminjam.</Text>
+                {canApprove() ? (
+                  <TouchableOpacity
+                    style={[styles.action, styles.approve, styles.lifecycleAction, handoverProcessingId === entry.item.id && styles.actionDisabled]}
+                    onPress={() => { void confirmKeyHandover('investigation', entry.item.id); }}
+                    disabled={handoverProcessingId === entry.item.id}
+                  >
+                    <KeyRound size={17} color={Colors.white} />
+                    <Text style={[styles.actionText, { color: Colors.white }]}>{handoverProcessingId === entry.item.id ? 'Memproses...' : 'Konfirmasi kunci diserahkan'}</Text>
+                  </TouchableOpacity>
+                ) : null}
+                {canCancelInvestigation(entry.item, getSession()?.user.id) ? (
+                  <TouchableOpacity
+                    style={[styles.action, styles.reject, styles.lifecycleAction]}
+                    onPress={() => openCancellation('investigation', entry.item.id, entry.item.created_name || 'Pengguna')}
+                  >
+                    <X size={17} color={Colors.error} />
+                    <Text style={[styles.actionText, { color: Colors.error }]}>Batalkan pengajuan</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </>
             ) : entry.item.status === 'active' ? (
               <InvestigationReturnActions note={entry.item} isAdmin={canApprove()} onUpdated={fetchApprovals} />
             ) : (
-              <Text style={styles.waiting}>
-                {entry.item.status === 'pending_approval' ? 'Menunggu persetujuan Admin.' : entry.item.status === 'completed' ? 'Investigation selesai.' : 'Pengajuan Investigation ditolak.'}
-              </Text>
+              <>
+                <Text style={styles.waiting}>
+                  {entry.item.status === 'pending_approval' ? 'Menunggu persetujuan Admin.' : entry.item.status === 'completed' ? 'Investigation selesai.' : entry.item.status === 'cancelled' ? 'Pengajuan Investigation dibatalkan.' : 'Pengajuan Investigation ditolak.'}
+                </Text>
+                {entry.item.status === 'pending_approval' && canCancelInvestigation(entry.item, getSession()?.user.id) ? (
+                  <TouchableOpacity
+                    style={[styles.action, styles.reject, styles.lifecycleAction]}
+                    onPress={() => openCancellation('investigation', entry.item.id, entry.item.created_name || 'Pengguna')}
+                  >
+                    <X size={17} color={Colors.error} />
+                    <Text style={[styles.actionText, { color: Colors.error }]}>Batalkan pengajuan</Text>
+                  </TouchableOpacity>
+                ) : null}
+                {entry.item.status === 'cancelled' && entry.item.cancellation_reason ? (
+                  <Text style={styles.rejectionText}>{entry.item.cancellation_reason}</Text>
+                ) : null}
+              </>
             )}
           </View>
         )}
@@ -317,6 +455,49 @@ export default function ApprovalScreen() {
           </View>
         )}
       />
+      {cancellation ? (
+        <View style={styles.modalOverlay}>
+          <View style={styles.confirmModal}>
+            <View style={[styles.confirmIcon, styles.rejectIcon]}>
+              <X size={24} color={Colors.error} strokeWidth={2.5} />
+            </View>
+            <Text style={styles.confirmTitle}>Batalkan pengajuan?</Text>
+            <Text style={styles.confirmMessage}>
+              {cancellation.requestType === 'transportation' ? 'Transportation' : 'Investigation'} dari {cancellation.requesterName} akan langsung dibatalkan dan jadwal unit dibebaskan. Pembatalan tidak dapat diurungkan.
+            </Text>
+            <View style={styles.rejectionInput}>
+              <Text style={styles.rejectionInputLabel}>Alasan pembatalan* (maks. 500 karakter)</Text>
+              <TextInput
+                value={cancellation.reason}
+                onChangeText={(reason) => setCancellation((current) => current ? { ...current, reason } : current)}
+                placeholder="Jelaskan alasan pembatalan"
+                placeholderTextColor={Colors.textTertiary}
+                maxLength={500}
+                multiline
+                style={styles.rejectionTextInput}
+              />
+            </View>
+            <View style={styles.confirmActions}>
+              <TouchableOpacity
+                style={[styles.confirmButton, styles.cancelButton]}
+                onPress={() => setCancellation(null)}
+                disabled={cancellationProcessing}
+              >
+                <Text style={styles.cancelButtonText}>Kembali</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.confirmButton, styles.reject, (!cancellation.reason.trim() || cancellationProcessing) && styles.actionDisabled]}
+                onPress={() => { void cancelRequest(); }}
+                disabled={!cancellation.reason.trim() || cancellationProcessing}
+              >
+                <Text style={[styles.actionText, { color: Colors.error }]}>
+                  {cancellationProcessing ? 'Memproses...' : 'Batalkan'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      ) : null}
       {decision ? (
         <View style={styles.modalOverlay}>
           <View style={styles.confirmModal}>
@@ -436,6 +617,7 @@ const styles = StyleSheet.create({
   carChipText: { fontSize: Typography.xs, fontFamily: Typography.fontMedium, color: Colors.textSecondary },
   carChipTextActive: { color: Colors.white },
   actions: { flexDirection: 'row', gap: Spacing.sm, marginTop: Spacing.md },
+  lifecycleAction: { marginTop: Spacing.sm, paddingHorizontal: Spacing.sm },
   action: { flex: 1, minHeight: 44, borderRadius: Radius.md, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: Spacing.xs },
   reject: { backgroundColor: '#FEE2E2' },
   approve: { backgroundColor: Colors.primary },

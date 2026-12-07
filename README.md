@@ -104,6 +104,34 @@ Schema request untuk trigger Power Automate:
 }
 ```
 
+Serah-terima kunci dan pembatalan request Transportation/Investigation memerlukan migration `20261207130000_request_key_handover_and_cancellation.sql` sebelum Worker dan aplikasi terbaru di-deploy. Setelah request disetujui, unit tetap ditahan sampai Admin mengonfirmasi kunci benar-benar diserahkan. Pemohon dapat membatalkan request pending atau yang sudah disetujui tetapi belum diserahterimakan; alasan wajib diisi, pembatalan langsung membebaskan jadwal, dan pembatalan setelah kunci diserahkan ditolak. Pengiriman itinerary akhir dan konfirmasi penerimaan unit juga menunggu konfirmasi serah-terima untuk request baru. Nilai `key_handover_required` mempertahankan perilaku data lama; flow baru berlaku pada approval yang terjadi setelah migration.
+
+Untuk email pemberitahuan pembatalan kepada Admin, siapkan flow Power Automate lain dengan trigger **When an HTTP request is received**, lalu atur secret `REQUEST_CANCELLATION_AUTOMATION_URL`. Worker akan mengirim payload berikut; tentukan penerima Admin di flow tersebut. Jika URL belum dikonfigurasi, pembatalan tetap tersimpan dan aplikasi menampilkan peringatan bahwa email Admin belum dikirim.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "event": { "type": "string" },
+    "request_type": { "type": "string" },
+    "request_id": { "type": "string" },
+    "requester_name": { "type": "string" },
+    "requester_email": { "type": "string" },
+    "reason": { "type": "string" },
+    "action_url": { "type": "string" }
+  },
+  "required": [
+    "event",
+    "request_type",
+    "request_id",
+    "requester_name",
+    "requester_email",
+    "reason",
+    "action_url"
+  ]
+}
+```
+
 Migrasi awal menyertakan akun demo. Jangan memakai akun atau password demo untuk deployment produksi; siapkan kredensial produksi yang unik dan verifikasi login sebelum membuka aplikasi ke pengguna.
 
 ### Bulk Onboarding User
@@ -146,6 +174,7 @@ Konfigurasi Wrangler juga membatasi login menjadi 20 request per menit per IP da
 | `ADMIN_APPROVAL_AUTOMATION_URL` | Tidak | URL webhook Power Automate untuk notifikasi pengajuan Transportation dan Investigation yang menunggu approval. Atur sebagai Worker secret. |
 | `PASSWORD_RESET_AUTOMATION_URL` | Untuk lupa password | URL webhook Power Automate khusus untuk mengirim kode reset password. Jangan gunakan flow notifikasi approval admin. |
 | `RENTAL_DELAY_AUTOMATION_URL` | Untuk reminder Delay | URL webhook Power Automate untuk reminder itinerary akhir Transportation. Atur sebagai Worker secret. |
+| `REQUEST_CANCELLATION_AUTOMATION_URL` | Untuk notifikasi pembatalan | URL webhook Power Automate untuk mengirim alasan pembatalan request ke Admin. Atur sebagai Worker secret. |
 
 Atur secret deployment dengan Wrangler:
 
@@ -157,6 +186,7 @@ npx wrangler secret put INVESTIGATION_AUTOMATION_URL
 npx wrangler secret put ADMIN_APPROVAL_AUTOMATION_URL
 npx wrangler secret put PASSWORD_RESET_AUTOMATION_URL
 npx wrangler secret put RENTAL_DELAY_AUTOMATION_URL
+npx wrangler secret put REQUEST_CANCELLATION_AUTOMATION_URL
 ```
 
 Jalankan perintah webhook hanya jika integrasi notifikasi digunakan. Wrangler akan meminta nilai secret secara interaktif.

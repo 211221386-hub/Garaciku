@@ -105,6 +105,7 @@ function mockFetch(role, databaseRows = [], userOverrides = {}, responseOverride
     if (url.href.startsWith('https://automation.example.test/') || url.href.startsWith('https://investigation.example.test/')) return new Response(null, { status: 202 });
     if (url.href.startsWith('https://admin-approval.example.test/')) return new Response(null, { status: 202 });
     if (url.href.startsWith('https://password-reset.example.test/')) return new Response(null, { status: 202 });
+    if (url.href.startsWith('https://cancellation.example.test/')) return new Response(null, { status: 202 });
     throw new Error(`Unexpected fetch ${url.href}`);
   };
   return { calls, restore: () => { globalThis.fetch = originalFetch; } };
@@ -2134,6 +2135,111 @@ test('rental delay reminders do not run on weekends in Jakarta time', async () =
   try {
     await worker.scheduled({ scheduledTime: Date.UTC(2026, 11, 5, 4) }, scheduledReminderEnv());
     assert.equal(mock.calls.length, 0);
+  } finally {
+    mock.restore();
+  }
+});
+
+test('role 2 can confirm key handover using the authenticated admin identity', async () => {
+  const rental = { id: 'rental-1', status: 'active', key_handed_over_by: profile.id };
+  const mock = mockFetch(2, rental, {}, {
+    '/rest/v1/rpc/confirm_rental_key_handover': { status: 200, body: rental },
+  });
+  try {
+    const token = await login(envFor(2), mock.calls);
+    const response = await worker.fetch(makeRequest('/api/requests/key-handover', {
+      request_type: 'transportation',
+      request_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    }, token), envFor(2));
+    const result = await response.json();
+    const rpc = mock.calls.find((call) => call.url.pathname === '/rest/v1/rpc/confirm_rental_key_handover');
+    assert.equal(response.status, 200);
+    assert.deepEqual(result.data, rental);
+    assert.deepEqual(JSON.parse(rpc.options.body), {
+      _rental_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      _confirmed_by: profile.id,
+      _user_role: 2,
+    });
+  } finally {
+    mock.restore();
+  }
+});
+
+test('roles 3 and 4 cannot confirm a key handover', async () => {
+  for (const role of [3, 4]) {
+    const mock = mockFetch(role);
+    try {
+      const token = await login(envFor(role), mock.calls);
+      const before = mock.calls.length;
+      const response = await worker.fetch(makeRequest('/api/requests/key-handover', {
+        request_type: 'investigation',
+        request_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      }, token), envFor(role));
+      assert.equal(response.status, 403);
+      assert.equal(mock.calls.slice(before).some((call) => call.url.pathname.includes('/rpc/confirm_investigation_key_handover')), false);
+    } finally {
+      mock.restore();
+    }
+  }
+});
+
+test('request cancellation uses authenticated user and notifies Admin after success', async () => {
+  const canceledRequest = {
+    id: 'rental-1',
+    status: 'cancelled',
+    cancellation_reason: 'Jadwal berubah.',
+  };
+  const mock = mockFetch(3, [], {}, {
+    '/rest/v1/rpc/cancel_rental_request': { status: 200, body: canceledRequest },
+  });
+  try {
+    const token = await login(envFor(3), mock.calls);
+    const env = { ...envFor(3), REQUEST_CANCELLATION_AUTOMATION_URL: 'https://cancellation.example.test/hook' };
+    const response = await worker.fetch(makeRequest('/api/requests/cancel', {
+      request_type: 'transportation',
+      request_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      user_id: 'spoofed-user-id',
+      reason: ' Jadwal berubah. ',
+    }, token), env);
+    const result = await response.json();
+    const rpc = mock.calls.find((call) => call.url.pathname === '/rest/v1/rpc/cancel_rental_request');
+    const webhook = mock.calls.find((call) => call.url.href === 'https://cancellation.example.test/hook');
+    assert.equal(response.status, 200);
+    assert.deepEqual(result.data, canceledRequest);
+    assert.deepEqual(JSON.parse(rpc.options.body), {
+      _rental_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      _user_id: profile.id,
+      _user_role: 3,
+      _reason: 'Jadwal berubah.',
+    });
+    assert.deepEqual(JSON.parse(webhook.options.body), {
+      event: 'request_cancelled',
+      request_type: 'Transportation',
+      request_id: 'rental-1',
+      requester_name: profile.full_name,
+      requester_email: profile.email,
+      reason: 'Jadwal berubah.',
+      action_url: `${origin}/approval`,
+    });
+  } finally {
+    mock.restore();
+  }
+});
+
+test('request cancellation rejects a missing or oversized reason before database access', async () => {
+  const mock = mockFetch(3);
+  try {
+    const token = await login(envFor(3), mock.calls);
+    const before = mock.calls.length;
+    for (const reason of ['', 'x'.repeat(501)]) {
+      const response = await worker.fetch(makeRequest('/api/requests/cancel', {
+        request_type: 'investigation',
+        request_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        reason,
+      }, token), envFor(3));
+      assert.equal(response.status, 400);
+    }
+    assert.equal(mock.calls.slice(before).some((call) => call.url.pathname.includes('/rpc/cancel_')), false);
   } finally {
     mock.restore();
   }
