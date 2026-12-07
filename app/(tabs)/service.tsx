@@ -16,6 +16,7 @@ import type { UnitAvailability } from '@/lib/api';
 import { getSession } from '@/lib/auth';
 import { notifyOverdueRentals } from '@/lib/notifications';
 import { isValidAvailabilityRange, isVehicleUseOverlapping, type AvailabilityRange } from '@/lib/vehicle-availability';
+import { isPlateAllowedByOddEvenRule } from '@/lib/plate-parity';
 
 type RecordKind = 'rental' | 'duplicate';
 
@@ -68,6 +69,7 @@ export default function RentalScreen() {
   const [availabilityLoading, setAvailabilityLoading] = useState(true);
   const [sheet, setSheet] = useState(false);
   const [trialDropdownOpen, setTrialDropdownOpen] = useState(false);
+  const [useOddEvenFilter, setUseOddEvenFilter] = useState(false);
   const [recordKind, setRecordKind] = useState<RecordKind>('rental');
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState({ car_id: '', start_date: '', start_time: '', end_date: '', end_time: '', purpose: '', notes: '' });
@@ -145,7 +147,8 @@ export default function RentalScreen() {
   const selectedRangeValid = recordKind === 'rental' ? rentalRangeValid : duplicateRangeValid;
   const selectedAvailabilityRange = recordKind === 'rental' ? rentalAvailabilityRange : duplicateAvailabilityRange;
   const availableCars = selectedRangeValid
-    ? cars.filter((car) => !hasRentalConflict(availabilityRentals, car.id, selectedAvailabilityRange))
+    ? cars.filter((car) => !hasRentalConflict(availabilityRentals, car.id, selectedAvailabilityRange)
+      && (recordKind !== 'rental' || !useOddEvenFilter || isPlateAllowedByOddEvenRule(car.plate_number, form.start_date)))
     : [];
   const selectedCarAvailable = recordKind === 'rental'
     ? selectedCarIds.length > 0 && selectedCarIds.every((carId) => availableCars.some((car) => car.id === carId))
@@ -154,6 +157,7 @@ export default function RentalScreen() {
   const resetFormState = () => {
     setForm({ car_id: '', start_date: '', start_time: '', end_date: '', end_time: '', purpose: '', notes: '' });
     setSelectedCarIds([]);
+    setUseOddEvenFilter(false);
     setDuplicateForm({ section: '', start_date: '', start_time: '', end_date: '', end_time: '', content: '', detail: '', need_trial_outside: null });
     setRecordKind('rental');
     setTrialDropdownOpen(false);
@@ -171,6 +175,10 @@ export default function RentalScreen() {
     }
     if (recordKind === 'rental' && selectedCarIds.length !== 1) {
       Alert.alert('Pilih satu unit', 'Setiap peminjam hanya dapat mengajukan satu unit Transportation.');
+      return;
+    }
+    if (recordKind === 'rental' && !selectedCarAvailable) {
+      Alert.alert('Unit tidak tersedia', 'Pilih unit yang tersedia dan sesuai dengan filter Ganjil-Genap yang dipilih.');
       return;
     }
 
@@ -308,7 +316,7 @@ export default function RentalScreen() {
           <TouchableOpacity disabled={hasOpenCycle} style={[styles.recordType, recordKind === 'rental' && styles.recordTypeActive, hasOpenCycle && styles.actionDisabled]} onPress={() => { setRecordKind('rental'); setSelectedCarIds([]); setForm((current) => ({ ...current, car_id: '' })); }}>
             <Text style={[styles.recordTypeText, recordKind === 'rental' && styles.recordTypeTextActive]}>Transportation</Text>
           </TouchableOpacity>
-          <TouchableOpacity disabled={hasOpenCycle} style={[styles.recordType, recordKind === 'duplicate' && styles.recordTypeActive, hasOpenCycle && styles.actionDisabled]} onPress={() => { setRecordKind('duplicate'); setSelectedCarIds([]); setForm((current) => ({ ...current, car_id: '' })); }}>
+          <TouchableOpacity disabled={hasOpenCycle} style={[styles.recordType, recordKind === 'duplicate' && styles.recordTypeActive, hasOpenCycle && styles.actionDisabled]} onPress={() => { setRecordKind('duplicate'); setUseOddEvenFilter(false); setSelectedCarIds([]); setForm((current) => ({ ...current, car_id: '' })); }}>
             <Text style={[styles.recordTypeText, recordKind === 'duplicate' && styles.recordTypeTextActive]}>Investigation</Text>
           </TouchableOpacity>
         </View>
@@ -327,6 +335,31 @@ export default function RentalScreen() {
           </>
         )}
 
+        {recordKind === 'rental' ? (
+          <>
+            <Text style={styles.label}>Perlu filter Ganjil-Genap?</Text>
+            <Text style={styles.oddEvenHint}>Jika Ya, unit disaring berdasarkan digit terakhir plat dan tanggal mulai rental.</Text>
+            <View style={styles.oddEvenOptions}>
+              {([true, false] as const).map((enabled) => (
+                <TouchableOpacity
+                  key={String(enabled)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: useOddEvenFilter === enabled }}
+                  onPress={() => {
+                    setUseOddEvenFilter(enabled);
+                    setSelectedCarIds([]);
+                  }}
+                  style={[styles.recordType, useOddEvenFilter === enabled && styles.recordTypeActive]}
+                >
+                  <Text style={[styles.recordTypeText, useOddEvenFilter === enabled && styles.recordTypeTextActive]}>
+                    {enabled ? 'Ya, perlu' : 'Tidak'}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </>
+        ) : null}
+
         {selectedRangeValid ? (
           <>
             <Text style={styles.label}>{recordKind === 'rental' ? 'Pilih satu unit*' : 'Unit tersedia*'}</Text>
@@ -340,9 +373,15 @@ export default function RentalScreen() {
                     } else {
                       setForm({ ...form, car_id: car.id });
                     }
-                  }} style={[styles.carChip, selected && styles.carChipActive]}><Text style={[styles.carChipText, selected && styles.carChipTextActive]}>{car.name}</Text></TouchableOpacity>;
+                  }} style={[styles.carChip, selected && styles.carChipActive]}><Text style={[styles.carChipText, selected && styles.carChipTextActive]}>{car.name} · {car.plate_number}</Text></TouchableOpacity>;
                 })}
-                {availableCars.length === 0 ? <Text style={styles.availabilityMessage}>Tidak ada unit tersedia untuk rentang tanggal dan jam ini.</Text> : null}
+                {availableCars.length === 0 ? (
+                  <Text style={styles.availabilityMessage}>
+                    {recordKind === 'rental' && useOddEvenFilter
+                      ? 'Tidak ada unit tersedia dengan plat yang sesuai untuk tanggal mulai ini. Pilih “Tidak” untuk melihat unit lain yang tersedia.'
+                      : 'Tidak ada unit tersedia untuk rentang tanggal dan jam ini.'}
+                  </Text>
+                ) : null}
               </View>
             )}
           </>
@@ -439,6 +478,8 @@ const styles = StyleSheet.create({
   carChipText: { fontSize: Typography.sm, fontFamily: Typography.fontMedium, color: Colors.textSecondary },
   carChipTextActive: { color: Colors.white },
   recordTypeRow: { flexDirection: 'row', gap: Spacing.sm, marginBottom: Spacing.sm },
+  oddEvenOptions: { flexDirection: 'row', gap: Spacing.sm, marginBottom: Spacing.md },
+  oddEvenHint: { fontSize: Typography.xs, fontFamily: Typography.fontRegular, color: Colors.textSecondary, marginBottom: Spacing.sm },
   recordType: { flex: 1, paddingVertical: Spacing.sm, borderRadius: Radius.md, backgroundColor: Colors.surfaceAlt, borderWidth: 1, borderColor: Colors.borderLight, alignItems: 'center' },
   recordTypeActive: { backgroundColor: Colors.primaryLight, borderColor: Colors.primarySoft },
   recordTypeText: { fontSize: Typography.sm, fontFamily: Typography.fontMedium, color: Colors.textSecondary },
