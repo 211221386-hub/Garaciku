@@ -900,30 +900,45 @@ export default function CarDetailScreen() {
                 return (
                   <View key={rental.id} style={styles.card}>
                     <View style={styles.cardHeader}>
-                      <View style={styles.serviceTop}>
+                      <TouchableOpacity
+                        style={styles.serviceTop}
+                        onPress={() => router.push(`/car/rental/${rental.id}` as never)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Lihat detail Transportation ${rental.renter_name}`}
+                        activeOpacity={0.8}
+                      >
                         <View style={styles.serviceIcon}>
                           <KeyRound size={14} color={Colors.primary} strokeWidth={2.2} />
                         </View>
-                        <Text style={styles.cardTitle}>{rental.renter_name}</Text>
-                      </View>
+                        <Text style={styles.cardTitle} numberOfLines={1}>{rental.renter_name}</Text>
+                      </TouchableOpacity>
                       {canDeleteRental ? (
                         <TouchableOpacity onPress={() => deleteRental(rental.id)} hitSlop={12}>
                           <Trash2 size={16} color={Colors.textTertiary} strokeWidth={2} />
                         </TouchableOpacity>
                       ) : null}
                     </View>
-                    {rental.notes ? <Text style={styles.cardBody}>{rental.notes}</Text> : null}
-                    <View style={styles.serviceMeta}>
-                      <Text style={styles.metaText}>Mulai: {formatDate(rental.start_date)}</Text>
-                      {rental.end_date ? <Text style={styles.metaText}>Selesai: {formatDate(rental.end_date)}</Text> : null}
-                    </View>
-                    <View style={styles.serviceMeta}>
-                      {rental.purpose ? <Text style={styles.metaText}>Tujuan: {rental.purpose}</Text> : null}
-                      {rental.total_cost ? <Text style={styles.costText}>{formatCurrency(rental.total_cost)}</Text> : null}
-                    </View>
-                    <View style={[styles.statusPill, { backgroundColor: statusBg, marginTop: Spacing.xs }]}>
-                      <Text style={[styles.statusText, { color: statusColor }]}>{statusLabel}</Text>
-                    </View>
+                    <TouchableOpacity
+                      style={styles.rentalDetails}
+                      onPress={() => router.push(`/car/rental/${rental.id}` as never)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Buka detail Transportation ${rental.renter_name}`}
+                      activeOpacity={0.8}
+                    >
+                      {rental.notes ? <Text style={styles.cardBody}>{rental.notes}</Text> : null}
+                      <View style={styles.serviceMeta}>
+                        <Text style={styles.metaText}>Mulai: {formatDate(rental.start_date)}</Text>
+                        {rental.end_date ? <Text style={styles.metaText}>Selesai: {formatDate(rental.end_date)}</Text> : null}
+                      </View>
+                      <View style={styles.serviceMeta}>
+                        {rental.purpose ? <Text style={styles.metaText}>Tujuan: {rental.purpose}</Text> : null}
+                        {rental.total_cost ? <Text style={styles.costText}>{formatCurrency(rental.total_cost)}</Text> : null}
+                      </View>
+                      <View style={[styles.statusPill, { backgroundColor: statusBg, marginTop: Spacing.xs }]}>
+                        <Text style={[styles.statusText, { color: statusColor }]}>{statusLabel}</Text>
+                      </View>
+                      <Text style={styles.rentalDetailLink}>Lihat detail Transportation</Text>
+                    </TouchableOpacity>
                     {canManageRental ? (
                       <TouchableOpacity
                         style={styles.statusAction}
@@ -1471,6 +1486,8 @@ const styles = StyleSheet.create({
     fontSize: Typography.xs,
     fontFamily: Typography.fontSemiBold,
   },
+  rentalDetails: { paddingVertical: Spacing.xs },
+  rentalDetailLink: { marginTop: Spacing.sm, fontSize: Typography.xs, fontFamily: Typography.fontSemiBold, color: Colors.primary },
   returnButton: { alignSelf: 'flex-start', marginTop: Spacing.sm, backgroundColor: Colors.primary, borderRadius: Radius.md, paddingHorizontal: Spacing.sm, paddingVertical: Spacing.sm },
   returnButtonText: { color: Colors.white, fontSize: Typography.xs, fontFamily: Typography.fontSemiBold },
   actionDisabled: { opacity: 0.6 },

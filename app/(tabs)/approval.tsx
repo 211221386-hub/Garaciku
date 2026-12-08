@@ -273,13 +273,17 @@ export default function ApprovalScreen() {
         renderItem={({ item: entry }) => entry.kind === 'transportation' ? (
           <View style={styles.card}>
             <View style={styles.cardHeader}>
-              <View style={styles.icon}><ClipboardCheck size={18} color={Colors.primary} strokeWidth={2.2} /></View>
-              <View style={styles.cardBody}>
-                <Text style={styles.name}>{entry.item.renter_name}</Text>
-                <Text style={styles.email}>{entry.item.renter_email}</Text>
+              <View style={styles.cardIdentity}>
+                <View style={styles.icon}><ClipboardCheck size={18} color={Colors.primary} strokeWidth={2.2} /></View>
+                <View style={styles.cardBody}>
+                  <Text style={styles.name} numberOfLines={1} ellipsizeMode="tail">{entry.item.renter_name}</Text>
+                  <Text style={styles.email} numberOfLines={1} ellipsizeMode="tail">{entry.item.renter_email}</Text>
+                </View>
               </View>
-              <View style={styles.typeBadge}><Text style={styles.typeBadgeText}>Transportation</Text></View>
-              <View style={[styles.pending, { backgroundColor: isTransportationAwaitingHandover(entry.item) ? '#FEF3C7' : statusConfig[entry.item.status].backgroundColor }]}><Text style={[styles.pendingText, { color: isTransportationAwaitingHandover(entry.item) ? '#92400E' : statusConfig[entry.item.status].color }]}>{isTransportationAwaitingHandover(entry.item) ? 'Menunggu serah-terima kunci' : statusConfig[entry.item.status].label}</Text></View>
+              <View style={styles.cardBadges}>
+                <View style={styles.typeBadge}><Text style={styles.typeBadgeText}>Transportation</Text></View>
+                <View style={[styles.pending, { backgroundColor: isTransportationAwaitingHandover(entry.item) ? '#FEF3C7' : statusConfig[entry.item.status].backgroundColor }]}><Text style={[styles.pendingText, { color: isTransportationAwaitingHandover(entry.item) ? '#92400E' : statusConfig[entry.item.status].color }]}>{isTransportationAwaitingHandover(entry.item) ? 'Menunggu serah-terima kunci' : statusConfig[entry.item.status].label}</Text></View>
+              </View>
             </View>
             <Text style={styles.meta}>{formatDate(entry.item.start_date)}{entry.item.end_date ? ` - ${formatDate(entry.item.end_date)}` : ''}</Text>
             <Text style={styles.vehicle}>{entry.vehicleName} · Plat: {entry.plateNumber || 'Tidak tersedia'}</Text>
@@ -362,13 +366,17 @@ export default function ApprovalScreen() {
         ) : (
           <View style={styles.card}>
             <View style={styles.cardHeader}>
-              <View style={styles.icon}><ClipboardCheck size={18} color={Colors.primary} strokeWidth={2.2} /></View>
-              <View style={styles.cardBody}>
-                <Text style={styles.name}>{entry.item.created_name || 'Pengguna'}</Text>
+              <View style={styles.cardIdentity}>
+                <View style={styles.icon}><ClipboardCheck size={18} color={Colors.primary} strokeWidth={2.2} /></View>
+                <View style={styles.cardBody}>
+                  <Text style={styles.name} numberOfLines={1} ellipsizeMode="tail">{entry.item.created_name || 'Pengguna'}</Text>
+                </View>
               </View>
-              <View style={styles.typeBadge}><Text style={styles.typeBadgeText}>Investigation</Text></View>
-              <View style={[styles.pending, { backgroundColor: isInvestigationAwaitingHandover(entry.item) ? '#FEF3C7' : investigationStatusConfig[entry.item.status].backgroundColor }]}>
-                <Text style={[styles.pendingText, { color: isInvestigationAwaitingHandover(entry.item) ? '#92400E' : investigationStatusConfig[entry.item.status].color }]}>{isInvestigationAwaitingHandover(entry.item) ? 'Menunggu serah-terima kunci' : investigationStatusConfig[entry.item.status].label}</Text>
+              <View style={styles.cardBadges}>
+                <View style={styles.typeBadge}><Text style={styles.typeBadgeText}>Investigation</Text></View>
+                <View style={[styles.pending, { backgroundColor: isInvestigationAwaitingHandover(entry.item) ? '#FEF3C7' : investigationStatusConfig[entry.item.status].backgroundColor }]}>
+                  <Text style={[styles.pendingText, { color: isInvestigationAwaitingHandover(entry.item) ? '#92400E' : investigationStatusConfig[entry.item.status].color }]}>{isInvestigationAwaitingHandover(entry.item) ? 'Menunggu serah-terima kunci' : investigationStatusConfig[entry.item.status].label}</Text>
+                </View>
               </View>
             </View>
             <Text style={styles.meta}>{formatDate(entry.item.start_date)}{entry.item.end_date ? ` - ${formatDate(entry.item.end_date)}` : ''}</Text>
@@ -595,14 +603,16 @@ const styles = StyleSheet.create({
   emptyTitle: { fontSize: Typography.sm, fontFamily: Typography.fontMedium, color: Colors.textPrimary, textAlign: 'center' },
   emptySubtitle: { fontSize: Typography.xs, fontFamily: Typography.fontRegular, color: Colors.textSecondary, textAlign: 'center' },
   card: { backgroundColor: Colors.white, borderRadius: Radius.lg, padding: Spacing.md, marginBottom: Spacing.sm, borderWidth: 1, borderColor: Colors.borderLight },
-  cardHeader: { flexDirection: 'row', alignItems: 'center' },
+  cardHeader: { width: '100%', flexDirection: 'column', alignItems: 'stretch', gap: Spacing.sm },
+  cardIdentity: { width: '100%', alignSelf: 'stretch', flexDirection: 'row', alignItems: 'center' },
+  cardBadges: { width: '100%', alignSelf: 'stretch', flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: Spacing.xs },
   icon: { width: 38, height: 38, borderRadius: Radius.md, backgroundColor: Colors.primaryLight, alignItems: 'center', justifyContent: 'center', marginRight: Spacing.sm },
-  cardBody: { flex: 1 },
-  name: { fontSize: Typography.base, fontFamily: Typography.fontSemiBold, color: Colors.textPrimary },
-  email: { fontSize: Typography.xs, fontFamily: Typography.fontRegular, color: Colors.textSecondary, marginTop: 2 },
-  pending: { backgroundColor: '#FEF3C7', borderRadius: Radius.pill, paddingHorizontal: Spacing.sm, paddingVertical: 4 },
+  cardBody: { flex: 1, flexBasis: 0, minWidth: 0 },
+  name: { width: '100%', flexShrink: 1, fontSize: Typography.base, fontFamily: Typography.fontSemiBold, color: Colors.textPrimary },
+  email: { width: '100%', flexShrink: 1, fontSize: Typography.xs, fontFamily: Typography.fontRegular, color: Colors.textSecondary, marginTop: 2 },
+  pending: { backgroundColor: '#FEF3C7', borderRadius: Radius.pill, paddingHorizontal: Spacing.sm, paddingVertical: 4, flexShrink: 1 },
   pendingText: { color: '#92400E', fontSize: Typography.xs, fontFamily: Typography.fontSemiBold },
-  typeBadge: { backgroundColor: Colors.primaryLight, borderRadius: Radius.pill, paddingHorizontal: Spacing.sm, paddingVertical: 4, marginRight: Spacing.xs },
+  typeBadge: { backgroundColor: Colors.primaryLight, borderRadius: Radius.pill, paddingHorizontal: Spacing.sm, paddingVertical: 4 },
   typeBadgeText: { color: Colors.primary, fontSize: Typography.xs, fontFamily: Typography.fontSemiBold },
   meta: { fontSize: Typography.sm, fontFamily: Typography.fontRegular, color: Colors.textTertiary, marginTop: Spacing.md },
   vehicle: { fontSize: Typography.sm, fontFamily: Typography.fontMedium, color: Colors.textSecondary, marginTop: Spacing.xs },
