@@ -4,6 +4,7 @@ import {
   Text,
   StyleSheet,
   ScrollView,
+  Pressable,
   TouchableOpacity,
   Alert,
   ActivityIndicator,
@@ -15,6 +16,7 @@ import { useLocalSearchParams, router, useFocusEffect } from 'expo-router';
 import {
   ChevronLeft,
   ChevronDown,
+  ChevronRight,
   Pencil,
   Trash2,
   NotebookPen,
@@ -898,32 +900,28 @@ export default function CarDetailScreen() {
                 const statusBg = rental.status === 'active' ? Colors.primaryLight : rental.status === 'cancelled' ? '#FEE2E2' : rental.status === 'completed' ? '#DCFCE7' : Colors.surfaceAlt;
                 const statusColor = rental.status === 'active' ? Colors.primary : rental.status === 'cancelled' ? Colors.error : rental.status === 'completed' ? '#15803D' : Colors.textSecondary;
                 return (
-                  <View key={rental.id} style={styles.card}>
+                  <Pressable
+                    key={rental.id}
+                    style={styles.card}
+                    onPress={() => router.push(`/car/rental/${rental.id}` as never)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Lihat detail aktivitas Transportation ${rental.renter_name}`}
+                  >
                     <View style={styles.cardHeader}>
-                      <TouchableOpacity
-                        style={styles.serviceTop}
-                        onPress={() => router.push(`/car/rental/${rental.id}` as never)}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Lihat detail Transportation ${rental.renter_name}`}
-                        activeOpacity={0.8}
-                      >
+                      <View style={styles.serviceTop}>
                         <View style={styles.serviceIcon}>
                           <KeyRound size={14} color={Colors.primary} strokeWidth={2.2} />
                         </View>
                         <Text style={styles.cardTitle} numberOfLines={1}>{rental.renter_name}</Text>
-                      </TouchableOpacity>
+                      </View>
                       {canDeleteRental ? (
-                        <TouchableOpacity onPress={() => deleteRental(rental.id)} hitSlop={12}>
+                        <TouchableOpacity onPress={(event) => { event.stopPropagation(); void deleteRental(rental.id); }} hitSlop={12}>
                           <Trash2 size={16} color={Colors.textTertiary} strokeWidth={2} />
                         </TouchableOpacity>
                       ) : null}
                     </View>
-                    <TouchableOpacity
+                    <View
                       style={styles.rentalDetails}
-                      onPress={() => router.push(`/car/rental/${rental.id}` as never)}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Buka detail Transportation ${rental.renter_name}`}
-                      activeOpacity={0.8}
                     >
                       {rental.notes ? <Text style={styles.cardBody}>{rental.notes}</Text> : null}
                       <View style={styles.serviceMeta}>
@@ -937,17 +935,20 @@ export default function CarDetailScreen() {
                       <View style={[styles.statusPill, { backgroundColor: statusBg, marginTop: Spacing.xs }]}>
                         <Text style={[styles.statusText, { color: statusColor }]}>{statusLabel}</Text>
                       </View>
-                      <Text style={styles.rentalDetailLink}>Lihat detail Transportation</Text>
-                    </TouchableOpacity>
+                      <View style={styles.rentalDetailButton}>
+                        <Text style={styles.rentalDetailLink}>Lihat detail aktivitas</Text>
+                        <ChevronRight size={17} color={Colors.primary} strokeWidth={2.2} />
+                      </View>
+                    </View>
                     {canManageRental ? (
                       <TouchableOpacity
                         style={styles.statusAction}
-                        onPress={() => cycleRentalStatus(rental)}
+                        onPress={(event) => { event.stopPropagation(); void cycleRentalStatus(rental); }}
                       >
                         <Text style={styles.statusActionText}>Ubah status</Text>
                       </TouchableOpacity>
                     ) : null}
-                  </View>
+                  </Pressable>
                 );
               })
             )}
@@ -1487,7 +1488,8 @@ const styles = StyleSheet.create({
     fontFamily: Typography.fontSemiBold,
   },
   rentalDetails: { paddingVertical: Spacing.xs },
-  rentalDetailLink: { marginTop: Spacing.sm, fontSize: Typography.xs, fontFamily: Typography.fontSemiBold, color: Colors.primary },
+  rentalDetailButton: { marginTop: Spacing.sm, minHeight: 40, paddingHorizontal: Spacing.sm, borderRadius: Radius.md, backgroundColor: Colors.primaryLight, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  rentalDetailLink: { fontSize: Typography.sm, fontFamily: Typography.fontSemiBold, color: Colors.primary },
   returnButton: { alignSelf: 'flex-start', marginTop: Spacing.sm, backgroundColor: Colors.primary, borderRadius: Radius.md, paddingHorizontal: Spacing.sm, paddingVertical: Spacing.sm },
   returnButtonText: { color: Colors.white, fontSize: Typography.xs, fontFamily: Typography.fontSemiBold },
   actionDisabled: { opacity: 0.6 },
